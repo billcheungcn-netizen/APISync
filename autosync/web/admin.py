@@ -12,6 +12,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
+from ..adapters import doc_feed
 from ..adapters.standard_newapi import parse as parse_pricing
 from ..clients.http_base import Client
 from ..clients.local_newapi import MENU, Local
@@ -1199,7 +1200,155 @@ def build_model_pricing_map(u, rows, bg, bm):
     return out
 
 
-def build_upstream_panel(db, v, u):
+def get_doc_feed_view(folder, code):
+    meta = doc_feed.load_feed_meta(folder, code)
+    if not meta:
+        return {
+            "exists": False,
+            "updated_at": None,
+            "source_mode": "",
+            "source_url": "",
+            "price_scale": 1.0,
+            "count": 0,
+            "items": [],
+        }
+    items = [
+        {
+            "model": m,
+            "category": entry.get("category", ""),
+            "billing": entry.get("billing", ""),
+            "summary": doc_feed.format_entry_summary(entry, raw=False),
+            "excerpt": entry.get("excerpt", ""),
+            "entry": entry,
+        }
+        for m, entry in sorted(meta["models"].items())
+    ]
+    return {
+        "exists": True,
+        "updated_at": meta["updated_at"],
+        "source_mode": meta["source_mode"],
+        "source_url": meta["source_url"],
+        "price_scale": meta["price_scale"],
+        "count": len(items),
+        "items": items,
+    }
+
+
+def preview_doc_feed(path, data):
+    path = Path(path).resolve()
+    check(isinstance(data, dict), "请求格式无效。")
+    cfg = load(path)
+    code = str(data.get("code") or "").strip()
+    u = next((x for x in cfg["upstreams"] if x["code"] == code), None)
+    check(u is not None, "上游不存在。")
+
+    source_type = str(data.get("source_type") or "text").strip().lower()
+    check(source_type in ("text", "url"), "仅支持 text（粘贴文本/表格）或 url（公开文档网址）。")
+    price_scale = _req_num(
+        data.get("price_scale", 1.0), "价格换算系数", 0.0, 10000.0
+    )
+
+    html_tables = []
+    source_url = ""
+    if source_type == "url":
+        source_url = str(data.get("url") or "").strip()
+        check(bool(source_url), "请填写公开文档 HTTPS 网址。")
+        try:
+            raw_text, html_tables = doc_feed.fetch_doc_url(source_url)
+        except Exception as exc:  # noqa: BLE001
+            raise Notice(f"抓取文档失败：{exc}") from None
+    else:
+        raw_text = str(data.get("text") or "")
+        check(bool(raw_text.strip()), "请先粘贴文档文本、表格、CSV 或 JSON。")
+        if len(raw_text) > doc_feed.MAX_DOC_CHARS:
+            raw_text = raw_text[: doc_feed.MAX_DOC_CHARS]
+        if re.search(r"<(?:table|tr|td|th)\b", raw_text[:4096], re.I):
+            plain, html_tables = doc_feed.extract_html_content(raw_text)
+            if plain:
+                raw_text = plain
+
+    res = doc_feed.parse_deterministic(
+        raw_text, html_tables=html_tables, price_scale=price_scale
+    )
+    res["code"] = code
+    res["source_type"] = source_type
+    res["source_url"] = source_url
+    return res
+
+
+def apply_doc_feed(path, data):
+    path = Path(path).resolve()
+    check(isinstance(data, dict), "请求格式无效。")
+    with write_lock(path.parent):
+        cfg = load(path)
+        check(
+            data.get("revision") == revision(cfg),
+            "配置已被其他窗口修改，请刷新后再试。",
+        )
+        code = str(data.get("code") or "").strip()
+        u = next((x for x in cfg["upstreams"] if x["code"] == code), None)
+        check(u is not None, "上游不存在。")
+        models = data.get("models")
+        check(isinstance(models, dict) and bool(models), "请至少勾选 1 个有效模型后再确认入库。")
+        merge = bool(data.get("merge", True))
+        source_mode = str(data.get("source_mode") or "table").strip()[:32]
+        source_url = str(data.get("source_url") or "").strip()[:512]
+        price_scale = _req_num(
+            data.get("price_scale", 1.0), "价格换算系数", 0.0, 10000.0
+        )
+        try:
+            saved = doc_feed.save_feed(
+                path.parent,
+                code,
+                models,
+                source_mode=source_mode,
+                source_url=source_url,
+                price_scale=price_scale,
+                merge=merge,
+            )
+        except ValueError as exc:
+            raise Notice(str(exc)) from None
+        log.info(
+            "[%s] 已通过总控台写入外部文档价目源（%s，共 %d 个模型）",
+            code,
+            "合并" if merge else "覆盖",
+            len(saved["models"]),
+        )
+        return {
+            "saved": True,
+            "count": len(saved["models"]),
+            "doc_feed": get_doc_feed_view(path.parent, code),
+        }
+
+
+def delete_doc_feed(path, data):
+    path = Path(path).resolve()
+    check(isinstance(data, dict), "请求格式无效。")
+    with write_lock(path.parent):
+        cfg = load(path)
+        check(
+            data.get("revision") == revision(cfg),
+            "配置已被其他窗口修改，请刷新后再试。",
+        )
+        code = str(data.get("code") or "").strip()
+        u = next((x for x in cfg["upstreams"] if x["code"] == code), None)
+        check(u is not None, "上游不存在。")
+        model = str(data.get("model") or "").strip() or None
+        res = doc_feed.delete_feed(path.parent, code, model=model)
+        log.info(
+            "[%s] 已移除外部文档价目源（目标=%s，剩余 %d 个模型）",
+            code,
+            model or "全部清空",
+            res["remaining"],
+        )
+        return {
+            "deleted": res["deleted"],
+            "remaining": res["remaining"],
+            "doc_feed": get_doc_feed_view(path.parent, code),
+        }
+
+
+def build_upstream_panel(db, v, u, folder=None):
     code = u["code"]
     saved = {}
     sources = {}
@@ -1293,6 +1442,7 @@ def build_upstream_panel(db, v, u):
         "miss_items": miss_items,
         "auto_removed": auto_removed,
         "snapshots": repo.list_snapshots(db, code, limit=15),
+        "doc_feed": get_doc_feed_view(folder, code) if folder is not None else None,
     }
 
 
@@ -1303,9 +1453,10 @@ def full_dashboard(path, keyfile, service_state, selected_code=None):
     if not u and cfg["upstreams"]:
         u = cfg["upstreams"][0]
 
-    with closing(connect(Path(path).resolve().parent)) as db:
+    folder = Path(path).resolve().parent
+    with closing(connect(folder)) as db:
         v = Vault(db, keyfile)
-        panel = build_upstream_panel(db, v, u) if u else None
+        panel = build_upstream_panel(db, v, u, folder=folder) if u else None
         hist = global_history(db, limit=30)
 
     lr = panel["latest_run"] if panel else None

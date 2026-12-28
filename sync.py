@@ -8,6 +8,7 @@ import sys
 from contextlib import closing, nullcontext
 from pathlib import Path
 
+from autosync.adapters import doc_feed
 from autosync.clients.local_newapi import Local
 from autosync.config import load
 from autosync.engine.option_writer import Writer
@@ -78,12 +79,18 @@ def main():
     p.add_argument("--group", default="")
     p.add_argument("--key-file", default="/run/secrets/vault.key")
     p.add_argument("--force", action="store_true", help="忽略涨跌与下架比例熔断（不绕过隔离、底价与止损）")
+    p.add_argument("--doc-file", help="配合 --import-doc 使用：本地文档/表格/CSV/JSON 文件路径")
+    p.add_argument("--doc-url", help="配合 --import-doc 使用：公开文档 HTTPS 网址")
+    p.add_argument("--price-scale", type=float, default=1.0, help="配合 --import-doc 使用：文档价换算系数（默认 1.0）")
+    p.add_argument("--apply", action="store_true", help="配合 --import-doc 使用：确认写入 data/feeds/<code>.json（默认仅预览）")
+    p.add_argument("--merge", action="store_true", help="配合 --import-doc --apply 使用：合并到现有文档价而非覆盖")
     a = p.add_mutually_exclusive_group(required=True)
     for flag, action in [
         ("once", "once"),
         ("dry-run", "dry"),
         ("reconcile", "billing"),
         ("set-secret", "secret"),
+        ("import-doc", "import_doc"),
     ]:
         a.add_argument("--" + flag, dest="action", action="store_const", const=action)
     a.add_argument("--rollback", type=int)
@@ -91,6 +98,53 @@ def main():
     try:
         if args.group and args.action != "secret":
             p.error("--group 仅适用于 --set-secret")
+        if args.action == "import_doc":
+            if not args.upstream:
+                p.error("--import-doc 必须指定 --upstream")
+            if bool(args.doc_file) == bool(args.doc_url):
+                p.error("--import-doc 必须二选一指定 --doc-file 或 --doc-url")
+            cfg_path = Path(args.config).resolve()
+            cfg = load(cfg_path)
+            if not any(u["code"] == args.upstream for u in cfg["upstreams"]):
+                raise ValueError("上游不存在")
+            html_tables = []
+            source_url = ""
+            if args.doc_url:
+                source_url = args.doc_url.strip()
+                raw_text, html_tables = doc_feed.fetch_doc_url(source_url)
+            else:
+                raw_text = Path(args.doc_file).read_text(encoding="utf-8")
+                if "<table" in raw_text[:4096].lower():
+                    plain, html_tables = doc_feed.extract_html_content(raw_text)
+                    if plain:
+                        raw_text = plain
+            preview = doc_feed.parse_deterministic(
+                raw_text, html_tables=html_tables, price_scale=args.price_scale
+            )
+            if args.apply:
+                verified_models = {
+                    it["model"]: it["entry"]
+                    for it in preview["items"]
+                    if it["verified"]
+                }
+                if not verified_models:
+                    raise ValueError("未解析到通过原文核对的有效价格条目")
+                with write_lock(cfg_path.parent):
+                    saved = doc_feed.save_feed(
+                        cfg_path.parent,
+                        args.upstream,
+                        verified_models,
+                        source_mode=preview["engine"],
+                        source_url=source_url,
+                        price_scale=args.price_scale,
+                        merge=args.merge,
+                    )
+                preview["applied"] = True
+                preview["saved_count"] = len(saved["models"])
+            else:
+                preview["applied"] = False
+            print(json.dumps(preview, ensure_ascii=False, indent=2))
+            return 0
         secret = None
         if args.action == "secret":
             if not sys.stdin.isatty():

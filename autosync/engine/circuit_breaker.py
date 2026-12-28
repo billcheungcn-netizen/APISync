@@ -110,13 +110,14 @@ def plan(db, cfg, u, source, report, force=False):
     blocked_details = report.setdefault("blocked_details", {})
     report["unsupported_names"] = len(api["malformed_models"])
     overrides_map = u.get("manual_price_overrides") or {}
+    doc_map = dict(source.doc or {})
     managed_video_plugin = bool(cfg["local_site"].get("managed_video_plugin", False))
     for m, item in api["models"].items():
         if m not in by_model:
             continue
         gs = by_model[m]
         mode = guard.classify_model_modality(
-            m, item, overrides=u["model_modality_overrides"]
+            m, item, doc_item=doc_map.get(m), overrides=u["model_modality_overrides"]
         )
         if mode == "unknown" and item["quota_type"] == 0:
             mode = "text"
@@ -178,13 +179,16 @@ def plan(db, cfg, u, source, report, force=False):
                 u["group_markups"],
                 u["model_markups"],
                 api,
-                {},
+                doc_map,
                 cur,
                 cfg["local_site"]["tiered_expr_multiplies_group_ratio"],
                 set(u["locked_models"]),
                 True,
                 use_task_usage_for_video_req=managed_video_plugin,
             )
+            for w in r.get("warnings") or []:
+                if w not in report["warnings"]:
+                    report["warnings"].append(w)
         floor_k = (
             "text_ratio"
             if (

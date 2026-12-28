@@ -19,11 +19,14 @@ from ..storage.db import connect
 from ..storage.repo import channels
 from .admin import (
     Notice,
+    apply_doc_feed,
     change,
+    delete_doc_feed,
     discover,
     full_dashboard,
     get_full_config,
     overview,
+    preview_doc_feed,
     records,
     reset_miss,
     resolve_blocked_model,
@@ -371,7 +374,12 @@ def make_handler(
             if not self._same_origin_ok():
                 return self.send({"error": "拒绝非同源请求"}, 403)
             try:
-                data = self._read_json(max_bytes=32768)
+                max_post = (
+                    262144
+                    if req_path in ("/api/doc-feed/preview", "/api/doc-feed/apply")
+                    else 32768
+                )
+                data = self._read_json(max_bytes=max_post)
                 if data is None:
                     return self.send({}, 400)
                 if req_path in ("/login", "/api/login"):
@@ -478,6 +486,21 @@ def make_handler(
 
                 if req_path == "/api/blocked/resolve":
                     res = resolve_blocked_model(path, keyfile, data)
+                    if service is not None:
+                        service.notify_config_changed()
+                    return self.send(res)
+
+                if req_path == "/api/doc-feed/preview":
+                    return self.send(preview_doc_feed(path, data))
+
+                if req_path == "/api/doc-feed/apply":
+                    res = apply_doc_feed(path, data)
+                    if service is not None:
+                        service.notify_config_changed()
+                    return self.send(res)
+
+                if req_path == "/api/doc-feed/delete":
+                    res = delete_doc_feed(path, data)
                     if service is not None:
                         service.notify_config_changed()
                     return self.send(res)

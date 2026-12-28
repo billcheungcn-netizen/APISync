@@ -74,9 +74,12 @@ New API 后台本身已经提供了「上游倍率同步」功能，但它与 AP
     4. 其他情况维持默认 `1 OpenAI`（保障通用视频插件及存量业务）。
   - Web 总控台分组表内直接提供「渠道协议」下拉框一键切换（支持 `1 OpenAI` / `14 Anthropic` / `24 Gemini` 及自定义编号，直接写入 `channel_type_overrides` 配置）。
 - **纯镜像定价 & 联合熔断防亏本**：
-  - 自动镜像上游 `ModelPrice`、`ModelRatio`、`CompletionRatio` 及线性/视频 `tiered_expr`；
+  - 自动镜像上游 `ModelPrice`、`ModelRatio`、`CompletionRatio` 及线性/视频/固定按次音频 `tiered_expr`；
   - 写入主站采用「先涨后降」确定性有序步骤，支持受管键级快照回滚，绝不覆盖手工定价；
   - 单轮与累计最终实售价联合熔断、最低实售价底价护栏、连续缺失下架防抖与 24h 下架比例熔断。
+- **内置外部文档价目源（零代码导入 + 双源防倒挂）**：
+  - 针对部分仅在网页文档/表格中标价的上游，总控台「定价与白名单」页内置「导入/解析文档价」向导，支持直接粘贴网页/飞书/Excel 表格（TSV/CSV/Markdown/HTML/JSON）或抓取公开 HTTPS 文档网址；
+  - 强制原文数字核对、自定义币种换算系数与勾选预览后入库至 `data/feeds/<code>.json`，同步时自动与上游 `/api/pricing` 双源取高防倒挂，并全程受底价护栏与熔断保护。
 - **托管通用视频任务插件**：内置品牌中性的 `plugins/universal-video-relay.js`（`/v1/videos`），支持多上游带前缀模型共存、按秒/分辨率/按次计费以及任务失败自动全额退费。
 - **账单对账与止损隔离**：支持自动模式上游拉取真实消费账单与主站实收比对，识别倒挂亏损并支持人工解除隔离。
 - **高安全标准**：
@@ -143,6 +146,9 @@ docker exec apisync python3 sync.py --config /app/data/config.json --reconcile -
 
 # 受管键级快照回滚
 docker exec apisync python3 sync.py --config /app/data/config.json --rollback <SNAPSHOT_ID> --upstream s1
+
+# 从本地文档/表格文件预览并导入外部文档价目源（去掉 --apply 仅预览，加 --merge 合并到现有文档价）
+docker exec apisync python3 sync.py --config /app/data/config.json --import-doc --upstream s1 --doc-file /app/data/pricing.md --price-scale 1.0 --apply --merge
 ```
 
 ---

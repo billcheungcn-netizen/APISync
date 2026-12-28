@@ -4,6 +4,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 
+from ..adapters.doc_feed import load_feed_models
 from ..clients.http_base import RemoteError
 from ..clients.local_newapi import MENU, PRICES
 from ..clients.upstream_api import Upstream
@@ -471,6 +472,12 @@ def execute(
                             )
                         else:
                             source = f.result()
+                            feed_models = load_feed_models(folder, code)
+                            if feed_models:
+                                merged_doc = dict(feed_models)
+                                if source.doc:
+                                    merged_doc.update(source.doc)
+                                source.doc = merged_doc
                             sync_one(
                                 vault,
                                 cfg,

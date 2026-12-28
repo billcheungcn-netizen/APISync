@@ -372,6 +372,20 @@
       </div>
 
       <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title">📄 外部文档价目源 (data/feeds)</h3>
+            <p class="card-sub" id="docFeedMetaSub">支持粘贴表格/CSV/Markdown/JSON 或填写公开文档 HTTPS 网址，解析预览并人工确认后入库；同步时与上游实时接口双源取高防倒挂</p>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" type="button" data-action="open-doc-feed">📥 导入/解析文档价</button>
+            <button class="btn btn-ghost btn-sm hidden" type="button" id="btnClearDocFeed" data-action="clear-doc-feed">🗑️ 清空文档价</button>
+          </div>
+        </div>
+        <div class="overflow-x" id="docFeedTableWrap"></div>
+      </div>
+
+      <div class="card">
         <details>
           <summary>🔧 进阶配置（阶梯价倍率 / 模型模态覆盖 / 余额告警 / 自动对账参数）</summary>
           <div class="grid-3 mt-12">

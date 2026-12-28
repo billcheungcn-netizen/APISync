@@ -153,6 +153,9 @@ def classify_model_modality(
             if g in local_groups:
                 return g
 
+    if doc_item and doc_item.get("category") in ("video", "audio", "image", "text"):
+        return doc_item["category"]
+
     low = model_name.lower()
 
     if "video" not in low and any(p in low for p in AUDIO_NAME_PATTERNS):
@@ -671,8 +674,18 @@ def resolve_model_mirror_base(
             if api_item.get("billing_mode") == "tiered_expr"
             else None
         )
+        doc_video = (
+            doc_item
+            if (
+                doc_item
+                and doc_item.get("category") == "video"
+                and doc_item.get("billing")
+                in ("per_second_res", "per_second", "per_request")
+            )
+            else None
+        )
 
-        if api_video is None:
+        if api_video is None and doc_video is None:
             return {
                 "ok": False,
                 "status": "unresolvable",
@@ -682,7 +695,7 @@ def resolve_model_mirror_base(
                 "expr": "",
                 "multiplies_gr": tiered_expr_multiplies_group_ratio,
                 "changed": False,
-                "reason": "上游实时接口未返回受支持的视频阶梯计费表达式，需人工核实计费方式",
+                "reason": "上游实时接口未返回受支持的视频阶梯计费表达式，且未导入文档价，需人工核实计费方式",
                 "warnings": warns,
             }
 
@@ -727,9 +740,37 @@ def resolve_model_mirror_base(
                 }
             factor = next(iter(eff_factors))
 
-        billing = api_video["billing"]
-        tiers = dict(api_video.get("tiers") or {})
-        price = api_video.get("price")
+        if api_video is not None:
+            billing = api_video["billing"]
+            tiers = dict(api_video.get("tiers") or {})
+            price = api_video.get("price")
+            if doc_video is not None:
+                doc_billing = doc_video["billing"]
+                if doc_billing == billing:
+                    if billing == "per_second_res":
+                        for r_k, r_v in (doc_video.get("tiers") or {}).items():
+                            if r_k in tiers and is_valid_positive_number(r_v):
+                                if float(r_v) > tiers[r_k] + 1e-12:
+                                    warns.append(
+                                        f"{model_name}[{r_k}]: 文档底价 {fmt_num(r_v)} 高于实时接口 {fmt_num(tiers[r_k])}，按高价防倒挂"
+                                    )
+                                    tiers[r_k] = float(r_v)
+                    elif billing in ("per_second", "per_request") and is_valid_positive_number(
+                        doc_video.get("price")
+                    ):
+                        if float(doc_video["price"]) > float(price) + 1e-12:
+                            warns.append(
+                                f"{model_name}: 文档底价 {fmt_num(doc_video['price'])} 高于实时接口 {fmt_num(price)}，按高价防倒挂"
+                            )
+                            price = float(doc_video["price"])
+                else:
+                    warns.append(
+                        f"{model_name}: 实时接口计费形态({billing})与文档({doc_billing})不一致，已以实时接口为准"
+                    )
+        else:
+            billing = doc_video["billing"]
+            tiers = dict(doc_video.get("tiers") or {})
+            price = doc_video.get("price")
 
         if billing == "per_second_res":
             target_expr = build_video_res_expr(tiers, factor)
@@ -804,6 +845,16 @@ def resolve_model_mirror_base(
                 "reason": mem_err,
                 "warnings": warns,
             }
+        doc_audio_price = (
+            float(doc_item["price"])
+            if (
+                doc_item
+                and doc_item.get("category") == "audio"
+                and doc_item.get("billing") == "per_request"
+                and is_valid_positive_number(doc_item.get("price"))
+            )
+            else None
+        )
         if api_item.get("billing_mode") == "tiered_expr":
             api_base_price = parse_upstream_audio_expr(api_item.get("billing_expr", ""))
             if api_base_price is None:
@@ -828,6 +879,14 @@ def resolve_model_mirror_base(
                 )
                 else None
             )
+        if api_base_price is not None and doc_audio_price is not None:
+            if doc_audio_price > float(api_base_price) + 1e-12:
+                warns.append(
+                    f"{model_name}: 文档底价 {fmt_num(doc_audio_price)} 高于实时接口 {fmt_num(api_base_price)}，按高价防倒挂"
+                )
+                api_base_price = doc_audio_price
+        elif api_base_price is None and doc_audio_price is not None:
+            api_base_price = doc_audio_price
         if api_base_price is None:
             return {
                 "ok": False,
@@ -838,7 +897,7 @@ def resolve_model_mirror_base(
                 "expr": "",
                 "multiplies_gr": tiered_expr_multiplies_group_ratio,
                 "changed": False,
-                "reason": "上游实时接口未返回有效音频按次底价",
+                "reason": "上游实时接口未返回有效音频按次底价，且未导入文档价",
                 "warnings": warns,
             }
         if tiered_expr_multiplies_group_ratio:
@@ -977,9 +1036,33 @@ def resolve_model_mirror_base(
                 "reason": mem_err,
                 "warnings": warns,
             }
-        if api_item["quota_type"] != 1 or not is_valid_positive_number(
-            api_item.get("model_price")
-        ):
+        doc_img_price = (
+            float(doc_item["price"])
+            if (
+                doc_item
+                and doc_item.get("category") == "image"
+                and doc_item.get("billing") == "per_request"
+                and is_valid_positive_number(doc_item.get("price"))
+            )
+            else None
+        )
+        raw_img_price = (
+            float(api_item["model_price"])
+            if (
+                api_item["quota_type"] == 1
+                and is_valid_positive_number(api_item.get("model_price"))
+            )
+            else None
+        )
+        if raw_img_price is not None and doc_img_price is not None:
+            if doc_img_price > raw_img_price + 1e-12:
+                warns.append(
+                    f"{model_name}: 文档底价 {fmt_num(doc_img_price)} 高于实时接口 {fmt_num(raw_img_price)}，按高价防倒挂"
+                )
+                raw_img_price = doc_img_price
+        elif raw_img_price is None and doc_img_price is not None:
+            raw_img_price = doc_img_price
+        if raw_img_price is None:
             return {
                 "ok": False,
                 "status": "unresolvable",
@@ -992,7 +1075,7 @@ def resolve_model_mirror_base(
                 "reason": f"生图模型未返回有效按次底价 (quota_type={api_item['quota_type']}, model_price={api_item['model_price']})",
                 "warnings": warns,
             }
-        target_price = round_num(to_decimal(api_item["model_price"]) * alpha, 6)
+        target_price = round_num(to_decimal(raw_img_price) * alpha, 6)
         if not is_valid_positive_number(target_price):
             return {
                 "ok": False,
@@ -1121,13 +1204,43 @@ def resolve_model_mirror_base(
                 "warnings": warns,
                 "tag": "按次底价",
             }
-        if (
+        doc_text_ratio = (
+            (float(doc_item["model_ratio"]), float(doc_item["completion_ratio"]))
+            if (
+                doc_item
+                and doc_item.get("category") == "text"
+                and doc_item.get("billing") == "token_ratio"
+                and is_valid_positive_number(doc_item.get("model_ratio"))
+                and is_valid_positive_number(doc_item.get("completion_ratio"))
+            )
+            else None
+        )
+        api_text_ok = (
             api_item["quota_type"] == 0
             and is_valid_positive_number(api_item.get("model_ratio"))
             and is_valid_positive_number(api_item.get("completion_ratio"))
-        ):
-            target_ratio = round_num(to_decimal(api_item["model_ratio"]) * alpha, 6)
-            target_comp = round_num(to_decimal(api_item["completion_ratio"]), 6)
+        )
+        if api_text_ok or doc_text_ratio is not None:
+            if api_text_ok:
+                base_mr = float(api_item["model_ratio"])
+                base_cr = float(api_item["completion_ratio"])
+                if doc_text_ratio is not None:
+                    doc_mr, doc_cr = doc_text_ratio
+                    if doc_mr > base_mr + 1e-12:
+                        warns.append(
+                            f"{model_name}: 文档输入倍率 {fmt_num(doc_mr)} 高于实时接口 {fmt_num(base_mr)}，按高价防倒挂"
+                        )
+                        base_mr = doc_mr
+                    if doc_mr * doc_cr > base_mr * base_cr + 1e-12:
+                        eff_cr = round_num(to_decimal(doc_mr) * to_decimal(doc_cr) / to_decimal(base_mr), 6)
+                        warns.append(
+                            f"{model_name}: 文档输出倍率高于实时接口，已按高价调整补全倍率至 {fmt_num(eff_cr)}"
+                        )
+                        base_cr = eff_cr
+            else:
+                base_mr, base_cr = doc_text_ratio
+            target_ratio = round_num(to_decimal(base_mr) * alpha, 6)
+            target_comp = round_num(to_decimal(base_cr), 6)
             if not (
                 is_valid_positive_number(target_ratio)
                 and is_valid_positive_number(target_comp)

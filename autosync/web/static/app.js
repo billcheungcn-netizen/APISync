@@ -836,6 +836,9 @@ function renderDashboard(d) {
   // Tab 2: 分组、渠道与模型改名表
   renderGroupsAndModels(up, curOv);
 
+  // Tab 3: 外部文档价目源
+  renderDocFeed(up);
+
   // Tab 4: 对账、止损与快照回滚
   renderBillingTab(up, curOv);
 
@@ -1891,6 +1894,268 @@ function openResolveBlockedModal(model) {
   refreshWizardVisibility();
 }
 
+const DOC_CAT_LABELS = {
+  video: "视频",
+  audio: "音频/音乐",
+  image: "图像",
+  text: "文本",
+};
+
+const DOC_BILLING_LABELS = {
+  per_request: "按次",
+  per_second: "按秒",
+  per_second_res: "分辨率按秒",
+  token_ratio: "Token倍率",
+};
+
+function renderDocFeed(up) {
+  const wrap = $("docFeedTableWrap");
+  const sub = $("docFeedMetaSub");
+  const clearBtn = $("btnClearDocFeed");
+  if (!wrap || !sub || !clearBtn) return;
+  const feed = up && up.doc_feed;
+  if (!feed || !feed.exists || !(feed.items || []).length) {
+    clearBtn.classList.add("hidden");
+    sub.textContent = "尚未导入文档价（当前仅使用上游 /api/pricing）。如上游仅在网页文档或表格标价，可点击右侧导入并人工核对入库。";
+    wrap.innerHTML = `<div class="empty">当前上游未配置外部文档价目源</div>`;
+    return;
+  }
+  clearBtn.classList.remove("hidden");
+  const metaParts = [
+    `已生效 ${feed.count} 个模型`,
+    feed.updated_at ? `更新于 ${fmtTime(feed.updated_at)}` : "",
+    feed.price_scale && feed.price_scale !== 1 ? `换算系数 ×${fmtNum(feed.price_scale)}` : "",
+    feed.source_url ? `来源: ${feed.source_url}` : "",
+  ].filter(Boolean);
+  sub.textContent = metaParts.join(" · ") + "（同步时与 /api/pricing 双源取高防倒挂）";
+  wrap.innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>上游原始模型名</th>
+          <th>模态</th>
+          <th>计费方式</th>
+          <th>核准底价</th>
+          <th>原文摘录</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${feed.items.map((it) => `
+          <tr>
+            <td><strong>${esc(it.model)}</strong></td>
+            <td><span class="badge b-info">${esc(DOC_CAT_LABELS[it.category] || it.category)}</span></td>
+            <td>${esc(DOC_BILLING_LABELS[it.billing] || it.billing)}</td>
+            <td><strong>${esc(it.summary)}</strong></td>
+            <td class="doc-excerpt">${esc(it.excerpt || "—")}</td>
+            <td><button class="btn btn-ghost btn-xs" type="button" data-action="del-doc-feed-one" data-model="${esc(it.model)}">移除</button></td>
+          </tr>
+        `).join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+function openDocFeedModal() {
+  const curOv = getSelectedUpstreamOverview();
+  if (!curOv) {
+    toast("请先新增并选择一个上游", "warn");
+    return;
+  }
+  let previewData = null;
+  const dlg = $("modalDialog");
+  dlg.classList.add("doc-modal-wide");
+
+  openModal(
+    `导入外部文档价目源 · ${curOv.internal_name} (${curOv.code})`,
+    "✅ 确认入库勾选项目",
+    async () => {
+      if (!previewData || !(previewData.items || []).length) {
+        throw new Error("请先点击「🔍 解析并预览」查看提取结果后再入库");
+      }
+      const checkedModels = {};
+      const boxes = previewWrap.querySelectorAll("input[data-doc-pick]");
+      boxes.forEach((cb) => {
+        if (!cb.checked) return;
+        const idx = Number(cb.dataset.docPick);
+        const item = previewData.items[idx];
+        if (item && item.model && item.entry) {
+          checkedModels[item.model] = item.entry;
+        }
+      });
+      if (!Object.keys(checkedModels).length) {
+        throw new Error("请至少勾选 1 条通过核对的模型记录");
+      }
+      const res = await api("/api/doc-feed/apply", {
+        method: "POST",
+        body: JSON.stringify({
+          revision: configRevision,
+          code: curOv.code,
+          models: checkedModels,
+          merge: mergeChk.checked,
+          source_mode: previewData.engine || "table",
+          source_url: previewData.source_url || "",
+          price_scale: Number(scaleInp.value) || 1.0,
+        }),
+      });
+      return `已写入 ${res.count} 个文档价模型，建议到总览页执行一次「立即预览 (Dry-Run)」核对差异。`;
+    }
+  );
+  dlg.addEventListener("close", () => dlg.classList.remove("doc-modal-wide"), { once: true });
+
+  addModalNote("支持从上游网页/飞书/Excel 直接复制表格（TSV/CSV/Markdown/HTML/JSON）粘贴，或填写公开 HTTPS 文档网址；入库前强制预览核对，绝不盲目写入主站。");
+
+  const srcTypeSel = addModalField("导入来源", "text", [
+    ["text", "直接粘贴文档文本 / 表格 / CSV / Markdown / JSON（推荐，兼容登录页/飞书）"],
+    ["url", "抓取公开文档 HTTPS 网址（仅限公网 HTTPS，禁止内网与重定向）"],
+  ]);
+
+  const urlInp = addModalField("公开文档 HTTPS 网址", "", null, "url");
+  urlInp.placeholder = "https://docs.example.com/pricing";
+  const urlFieldWrap = urlInp.parentElement;
+
+  const textFieldWrap = document.createElement("div");
+  textFieldWrap.className = "field";
+  const textHead = document.createElement("div");
+  textHead.className = "doc-file-row";
+  const textLbl = document.createElement("label");
+  textLbl.textContent = "粘贴价格表内容（支持直接从网页/飞书/Excel 复制）";
+  const fileInp = document.createElement("input");
+  fileInp.type = "file";
+  fileInp.accept = ".txt,.md,.csv,.tsv,.json,.html,.htm";
+  fileInp.className = "hidden";
+  const fileBtn = document.createElement("button");
+  fileBtn.type = "button";
+  fileBtn.className = "btn btn-ghost btn-xs";
+  fileBtn.textContent = "📂 读取本地文件";
+  fileBtn.addEventListener("click", () => fileInp.click());
+  fileInp.addEventListener("change", () => {
+    const f = fileInp.files && fileInp.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      docTextarea.value = String(reader.result || "");
+      toast(`已载入文件 ${f.name}`, "ok");
+    };
+    reader.readAsText(f, "utf-8");
+  });
+  textHead.append(textLbl, fileBtn, fileInp);
+  const docTextarea = document.createElement("textarea");
+  docTextarea.className = "wizard-textarea";
+  docTextarea.placeholder = "示例：\n模型名\t单价\nsuno-v6-mini\t0.5元/次\nkling-video-v4\t720p 0.15/秒 1080p 0.25/秒";
+  textFieldWrap.append(textHead, docTextarea);
+  $("modalFields").appendChild(textFieldWrap);
+
+  const scaleInp = addModalField("价格换算系数 (price_scale，文档价 × 此系数 = 上游基准底价)", "1", null, "number");
+  scaleInp.step = "any";
+  scaleInp.min = "0.000001";
+  const scaleHint = document.createElement("div");
+  scaleHint.className = "hint";
+  scaleHint.textContent = "文档币种与主站一致填 1；如文档为人民币且主站按美元计价可填 0.1389（即 1÷7.2）。";
+  scaleInp.parentElement.appendChild(scaleHint);
+
+  const parseRow = document.createElement("div");
+  parseRow.className = "btn-row mt-8";
+  const parseBtn = document.createElement("button");
+  parseBtn.type = "button";
+  parseBtn.className = "btn btn-primary btn-sm";
+  parseBtn.textContent = "🔍 开始解析并预览";
+  const mergeLbl = document.createElement("label");
+  mergeLbl.className = "check-row";
+  const mergeChk = document.createElement("input");
+  mergeChk.type = "checkbox";
+  mergeChk.checked = true;
+  const mergeSpan = document.createElement("span");
+  mergeSpan.textContent = "合并到现有文档价（不勾选则替换全部）";
+  mergeLbl.append(mergeChk, mergeSpan);
+  parseRow.append(parseBtn, mergeLbl);
+  $("modalFields").appendChild(parseRow);
+
+  const previewSummary = document.createElement("div");
+  previewSummary.className = "wizard-preview hidden";
+  const previewWrap = document.createElement("div");
+  previewWrap.className = "doc-preview-wrap hidden";
+  $("modalFields").append(previewSummary, previewWrap);
+
+  function syncSrcVisibility() {
+    const isUrl = srcTypeSel.value === "url";
+    urlFieldWrap.classList.toggle("hidden", !isUrl);
+    textFieldWrap.classList.toggle("hidden", isUrl);
+  }
+  srcTypeSel.addEventListener("change", syncSrcVisibility);
+  syncSrcVisibility();
+
+  parseBtn.addEventListener("click", async () => {
+    $("modalError").textContent = "";
+    const sc = Number(scaleInp.value);
+    if (!Number.isFinite(sc) || sc <= 0) {
+      $("modalError").textContent = "价格换算系数必须是正数";
+      return;
+    }
+    parseBtn.disabled = true;
+    parseBtn.textContent = "解析中...";
+    try {
+      const res = await api("/api/doc-feed/preview", {
+        method: "POST",
+        body: JSON.stringify({
+          code: curOv.code,
+          source_type: srcTypeSel.value,
+          text: docTextarea.value,
+          url: urlInp.value.trim(),
+          price_scale: sc,
+        }),
+      });
+      previewData = res;
+      const items = res.items || [];
+      previewSummary.classList.remove("hidden");
+      if (!items.length) {
+        previewSummary.className = "wizard-preview warn";
+        previewSummary.textContent = "未识别到有效的模型价格条目，请检查是否包含模型名与明确单位（如 /次、/秒、720p/1080p 或 JSON/表格格式）。";
+        previewWrap.classList.add("hidden");
+        previewWrap.innerHTML = "";
+        return;
+      }
+      previewSummary.className = "wizard-preview " + (res.unverified_count ? "warn" : "ok");
+      previewSummary.textContent = `解析完成（格式: ${res.engine}）· 共识别 ${items.length} 个模型，原文数字核对通过 ${res.verified_count} 个` +
+        (res.unverified_count ? `，⚠️ 未通过核对 ${res.unverified_count} 个（默认未勾选）` : " ✅");
+      previewWrap.classList.remove("hidden");
+      previewWrap.innerHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th>选</th>
+              <th>模型名</th>
+              <th>模态</th>
+              <th>文档原价</th>
+              <th>入库底价</th>
+              <th>核对状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${items.map((it, idx) => `
+              <tr>
+                <td><input type="checkbox" data-doc-pick="${idx}" ${it.verified ? "checked" : ""} /></td>
+                <td><strong>${esc(it.model)}</strong></td>
+                <td>${esc(DOC_CAT_LABELS[it.category] || it.category)} · ${esc(DOC_BILLING_LABELS[it.billing] || it.billing)}</td>
+                <td>${esc(it.raw_summary)}</td>
+                <td><strong>${esc(it.scaled_summary)}</strong></td>
+                <td>${it.verified
+                  ? `<span class="badge b-ok">原文已核对</span>`
+                  : `<span class="badge b-err" title="${esc((it.issues || []).join("；"))}">⚠️ 待核对</span>`}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+    } catch (err) {
+      $("modalError").textContent = err.message;
+    } finally {
+      parseBtn.disabled = false;
+      parseBtn.textContent = "🔍 开始解析并预览";
+    }
+  });
+}
+
 // =========================
 // 快捷操作调用
 // =========================
@@ -2208,6 +2473,33 @@ document.addEventListener("click", async (e) => {
   } else if (act === "clear-logs") {
     try {
       await api("/api/logs/clear", { method: "POST", body: "{}" });
+      await fetchDashboard();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  } else if (act === "open-doc-feed") {
+    openDocFeedModal();
+  } else if (act === "clear-doc-feed") {
+    if (!confirm(`确定清空上游 ${selectedCode} 的全部外部文档价目源并还原纯接口同步吗？`)) return;
+    try {
+      await api("/api/doc-feed/delete", {
+        method: "POST",
+        body: JSON.stringify({ revision: configRevision, code: selectedCode }),
+      });
+      toast("已清空该上游外部文档价目源", "ok");
+      await fetchDashboard();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  } else if (act === "del-doc-feed-one") {
+    const m = btn.dataset.model;
+    if (!m || !confirm(`确定从文档价目源移除模型「${m}」吗？`)) return;
+    try {
+      await api("/api/doc-feed/delete", {
+        method: "POST",
+        body: JSON.stringify({ revision: configRevision, code: selectedCode, model: m }),
+      });
+      toast(`已移除文档价模型 ${m}`, "ok");
       await fetchDashboard();
     } catch (err) {
       toast(err.message, "err");
