@@ -411,15 +411,15 @@ def format_entry_summary(entry: dict[str, Any], *, raw: bool = False) -> str:
 # -------------------------
 
 _RES_PRICE_RE = re.compile(
-    r"(360p|480p|540p|720p|768p|1080p|2k|4k)\s*[:：=]?\s*[¥$￥]?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:元|美元|usd|rmb|cny)?\s*(?:/\s*(?:秒|s|sec|second)s?)?",
+    r"(360p|480p|540p|720p|768p|1080p|2k|4k)\s*[:：=]?\s*(?:([¥$￥])\s*([0-9]+(?:\.[0-9]+)?)(?![\-~～]\s*\d)\s*(?:元|美元|usd|rmb|cny)?\s*(?:/\s*(?:秒|s|sec|second)s?)?|([0-9]+(?:\.[0-9]+)?)(?![\-~～]\s*\d)\s*(?:元|美元|usd|rmb|cny)?\s*/\s*(?:秒|s|sec|second)s?)",
     re.I,
 )
 _PER_SEC_RE = re.compile(
-    r"[¥$￥]?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:元|美元|usd|rmb|cny)?\s*/\s*(?:秒|s|sec|second)s?\b",
+    r"[¥$￥]?\s*([0-9]+(?:\.[0-9]+)?)(?![\-~～]\s*\d)\s*(?:元|美元|usd|rmb|cny)?\s*/\s*(?:秒|s|sec|second)s?\b",
     re.I,
 )
 _PER_REQ_RE = re.compile(
-    r"[¥$￥]?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:元|美元|usd|rmb|cny)?\s*/\s*(?:次|张|首|条|个|req|request|image|img|song|call)",
+    r"[¥$￥]?\s*([0-9]+(?:\.[0-9]+)?)(?![\-~～]\s*\d)\s*(?:元|美元|usd|rmb|cny)?\s*/\s*(?:次|张|首|条|个|req|request|image|img|song|call)",
     re.I,
 )
 _IN_OUT_1M_RE = re.compile(
@@ -519,14 +519,15 @@ def _parse_price_cell(
     txt = (price_text or "").strip()
     if not txt:
         return None
-    # 1) 多分辨率按秒
+    # 1) 多分辨率按秒（每档必须紧邻币种符号或 /秒 单位，避免把 4K + 14种 或 720p + 4-45秒 误判成价格）
     res_matches = _RES_PRICE_RE.findall(txt)
-    if len(res_matches) >= 2 or (len(res_matches) == 1 and ("/" in txt or "秒" in txt or "sec" in txt.lower())):
+    if res_matches and classify_model_modality(model_name, None) != "image":
         tiers: dict[str, float] = {}
-        for rk, rv in res_matches:
+        for rk, _cur, rv_cur, rv_unit in res_matches:
+            rv = rv_cur or rv_unit
             if is_valid_positive_number(rv):
                 tiers[rk.lower()] = float(rv)
-        if tiers:
+        if len(tiers) >= 2 or (len(tiers) == 1 and ("/" in txt or "秒" in txt or "sec" in txt.lower())):
             return {"category": "video", "billing": "per_second_res", "tiers": tiers}
     # 2) 输入/输出 per 1M
     m_io = _IN_OUT_1M_RE.search(txt)
@@ -595,6 +596,10 @@ def _parse_rows_to_models(rows: list[list[str]]) -> dict[str, dict[str, Any]]:
             if any(w in h for w in _PRICE_HEADER_WORDS) and price_col is None:
                 price_col = idx
                 unit_hint = h
+        # 带表头但既无价格列也无输入/输出列的纯规格表，不强行从参数列猜价格
+        if price_col is None and (in_col is None or out_col is None):
+            # 仅当某行单元格本身显式含 /秒 /次 或 币种符号 时，按单单元格扫描（绝不跨列拼接）
+            pass
         data_rows = rows[1:]
     else:
         data_rows = rows
@@ -645,10 +650,22 @@ def _parse_rows_to_models(rows: list[list[str]]) -> dict[str, dict[str, Any]]:
         if parsed is None:
             if price_col is not None and price_col < len(r):
                 parsed = _parse_price_cell(r[price_col], m_name, cat_hint, unit_hint)
-            if parsed is None:
-                # 兜底：拼接非模型列尝试匹配（处理价格与单位分列的情况）
-                rest_text = " ".join(c for i, c in enumerate(r) if i != model_col and i != cat_col)
-                parsed = _parse_price_cell(rest_text, m_name, cat_hint, unit_hint)
+            elif not has_header or price_col is None:
+                # 按单单元格从右往左扫描（常见价格在最末列），绝不跨列拼接以免把规格列拼成假价格
+                for i in range(len(r) - 1, -1, -1):
+                    if i == model_col or i == cat_col:
+                        continue
+                    cell_txt = r[i]
+                    if has_header and not (
+                        _RES_PRICE_RE.search(cell_txt)
+                        or _PER_SEC_RE.search(cell_txt)
+                        or _PER_REQ_RE.search(cell_txt)
+                        or _IN_OUT_1M_RE.search(cell_txt)
+                    ):
+                        continue
+                    parsed = _parse_price_cell(cell_txt, m_name, cat_hint, unit_hint)
+                    if parsed is not None:
+                        break
         if parsed is not None:
             parsed["excerpt"] = excerpt
             out[m_name] = parsed

@@ -88,6 +88,31 @@ class DocFeedUnitTests(unittest.TestCase):
         self.assertEqual(r_lines["engine"], "lines")
         self.assertEqual([x["model"] for x in r_lines["items"]], ["lyria-3.5"])
 
+    def test_no_cross_column_false_match_on_specs_tables(self):
+        html = """
+        <table>
+          <tr><th>模型</th><th>分辨率</th><th>比例</th><th>参考图</th></tr>
+          <tr><td>gemini-3-pro-image</td><td>1K / 2K / 4K</td><td>10 种：1:1</td><td>最多 14 张</td></tr>
+        </table>
+        <table>
+          <tr><th>模型</th><th>分辨率</th><th>时长</th><th>备注</th><th>价格</th></tr>
+          <tr><td>happywan-deal-720p</td><td>固定 720p</td><td>4-45 秒整数</td><td>按模型支持</td><td>¥0.234/秒</td></tr>
+          <tr><td>happywan-prime</td><td>480p / 720p / 1080p</td><td>4-45 秒</td><td>按模型支持</td><td>480p ¥0.156/秒; 720p ¥0.195/秒; 1080p ¥0.26/秒</td></tr>
+        </table>
+        """
+        plain, tables = doc_feed.extract_html_content(html)
+        res = doc_feed.parse_deterministic(plain, html_tables=tables)
+        by_m = {x["model"]: x for x in res["items"]}
+        # Pure specs table without price must NOT fabricate "4k 10 /秒"
+        self.assertNotIn("gemini-3-pro-image", by_m)
+        # Duration range "4-45 秒" must NOT shadow real price "¥0.234/秒"
+        self.assertEqual(by_m["happywan-deal-720p"]["billing"], "per_second")
+        self.assertEqual(by_m["happywan-deal-720p"]["entry"]["price"], 0.234)
+        self.assertEqual(
+            by_m["happywan-prime"]["entry"]["tiers"],
+            {"480p": 0.156, "720p": 0.195, "1080p": 0.26},
+        )
+
     def test_source_number_verification_and_security_guards(self):
         ok, issues = doc_feed.verify_item_against_source(
             "suno-v6-mini 价格 0.50元/次",
