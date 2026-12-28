@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+data/
+__pycache__/
+*.pyc
+*.bak
+*.tmp
+
+secrets/
+*.db*
+*.sqlite*
+config.json
+.venv/
+.ruff_cache/

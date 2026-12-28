@@ -1,0 +1,92 @@
+{
+  "schema_version": 2,
+  "local_site": {
+    "base_url": "https://api.example.com",
+    "allowed_hosts": [
+      "api.example.com"
+    ],
+    "user_id": "1",
+    "managed_tag_prefix": "autosync",
+    "sync_usable_group": true,
+    "tiered_expr_multiplies_group_ratio": true,
+    "managed_video_plugin": false
+  },
+  "scheduler": {
+    "interval_seconds": 1800,
+    "max_concurrent_upstreams": 3
+  },
+  "defaults": {
+    "model_prefix_separator": "-",
+    "default_markup": 1.5,
+    "default_channel_type": 1,
+    "upstream_key_name_prefix": "[autosync:apisync]",
+    "min_balance_alert_usd": 10.0,
+    "circuit_breaker": {
+      "enabled": true,
+      "max_ratio": 2.0
+    },
+    "min_prices": {
+      "image": 0.005,
+      "audio": 0.005,
+      "video": 0.005,
+      "text_ratio": 0.001
+    },
+    "group_ratio_sync": {
+      "min_group_ratio": 0.0001,
+      "max_empty_group_ratio": 100.0
+    },
+    "channel_sync": {
+      "remove_after_misses": 2,
+      "group_disable_after_misses": 2,
+      "max_group_disappear_ratio": 0.5,
+      "max_remove_ratio": 0.75,
+      "max_24h_remove_ratio": 0.75,
+      "min_remaining_models": 1,
+      "min_upstream_group_models": 1
+    },
+    "reconciliation": {
+      "enabled": true,
+      "interval_seconds": 3600,
+      "lookback_minutes": 60,
+      "settle_delay_minutes": 5,
+      "min_sample_requests": 3,
+      "min_cost_usd_to_alert": 0.2,
+      "low_margin_ratio_of_target": 0.85,
+      "high_margin_ratio_of_target": 1.8,
+      "ghost_cost_missing_ratio": 0.15,
+      "auto_disable_on_severe_loss": false
+    }
+  },
+  "upstreams": [
+    {
+      "code": "s1",
+      "internal_name": "上游线路1",
+      "public_name": "线路1",
+      "enabled": true,
+      "base_url": "https://upstream.example.com",
+      "user_id": "",
+      "pricing_path": "/api/pricing",
+      "model_prefix_separator": "-",
+      "channel_name_template": "{public_name}-{upstream_group}",
+      "default_markup": 1.5,
+      "default_channel_type": 1,
+      "auto_disable_on_severe_loss": false,
+      "group_markups": {},
+      "group_aliases": {},
+      "model_aliases": {},
+      "model_markups": {},
+      "locked_models": [],
+      "exclude_groups": [],
+      "exclude_models": [],
+      "channel_type_overrides": {},
+      "access_mode": "manual",
+      "model_modality_overrides": {},
+      "manual_price_overrides": {}
+    }
+  ],
+  "webhook": {
+    "type": "telegram",
+    "url": "",
+    "chat_id": ""
+  }
+}

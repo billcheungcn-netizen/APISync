@@ -1,0 +1,115 @@
+# APISync
+
+**APISync** 是一个面向 **New API（v1.0.0-rc.53+）** 站长的**多上游自动同步与定价风控总控台**，提供 Web 管理界面与 CLI 入口，帮助安全、幂等、可控地将多家标准 New API 上游的分组、模型、渠道与定价镜像同步至主站。
+
+> 协议：MIT License · 作者：Bill
+
+---
+
+## 核心特性
+
+- **多上游隔离接入**：支持同时接入多家标准 New API 上游，支持「手工录密（按分组录入 `sk-`）」与「自动模式（系统令牌自动建 Key + 对账）」；单上游故障或熔断相互隔离。
+- **智能渠道协议识别与覆盖**：
+  - 演练、新建、原地 `PATCH` 更新与回读校验共用统一决策引擎：
+    1. `channel_type_overrides` 人工覆盖（最高优先级，常用编号：`1`=OpenAI、`14`=Anthropic、`24`=Gemini）；
+    2. 全图片模态且全部支持 `gemini` 端点的分组自动设为 `24 Gemini`；
+    3. 上游端点字段缺失或异常时记为未知（不丢弃模型），已有渠道保持原类型防抖动；
+    4. 其他情况维持默认 `1 OpenAI`（保障通用视频插件及存量业务）。
+  - Web 总控台分组表内直接提供「渠道协议」下拉框一键切换，并与配置项双向同步。
+- **纯镜像定价 & 联合熔断防亏本**：
+  - 自动镜像上游 `ModelPrice`、`ModelRatio`、`CompletionRatio` 及线性/视频 `tiered_expr`；
+  - 写入主站采用「先涨后降」确定性有序步骤，支持受管键级快照回滚，绝不覆盖手工定价；
+  - 单轮与累计最终实售价联合熔断、最低实售价底价护栏、连续缺失下架防抖与 24h 下架比例熔断。
+- **托管通用视频任务插件**：内置品牌中性的 `plugins/universal-video-relay.js`（`/v1/videos`），支持多上游带前缀模型共存、按秒/分辨率/按次计费以及任务失败自动全额退费。
+- **账单对账与止损隔离**：支持自动模式上游拉取真实消费账单与主站实收比对，识别倒挂亏损并支持人工解除隔离。
+- **高安全标准**：
+  - 凭据使用 **AES-256-GCM** 加密落库，密文绑定站点域名、账号与分组 AAD；
+  - 严格禁止外网重定向、拒绝内网/回环 IP（防 SSRF）；
+  - Web 控制台采用零内联 JS/CSS 严格 CSP、CSRF 保护与登录限速，容器以非 root 只读文件系统运行。
+
+---
+
+## 快速开始（Docker Compose）
+
+### 1. 准备配置与密钥
+
+```sh
+git clone https://github.com/billcheungcn-netizen/-APISync.git APISync
+cd APISync
+
+mkdir -p data secrets
+cp config.example.json data/config.json
+cp .env.example .env
+
+# 生成 32 字节主加密密钥（请妥善单独备份，切勿覆盖）
+python3 -c "import os; open('secrets/vault.key', 'wb').write(os.urandom(32))"
+chown -R 10001:10001 data secrets
+chmod 400 secrets/vault.key
+```
+
+### 2. 修改配置
+
+- 编辑 `.env`：填写 `WEB_ADMIN_PASSWORD`（总控台登录密码）和 `LOCAL_ACCESS_TOKEN`（主站 New API 管理员系统令牌）。
+- 编辑 `data/config.json`：
+  - 将 `local_site.base_url` 与 `local_site.allowed_hosts` 改为你的主站 HTTPS 域名（如 `https://api.yourdomain.com`），填写管理员 `user_id`；
+  - 在 `upstreams` 中配置你的上游站点地址与加价倍数（也可启动后直接在 Web 界面添加/编辑上游）。
+
+### 3. 启动服务
+
+```sh
+docker compose up -d --build
+```
+
+默认仅绑定宿主机 `127.0.0.1:8787`（推荐通过 SSH 隧道或 HTTPS 反向代理访问，启用 HTTPS 时在 `.env` 中设置 `COOKIE_SECURE=1`）。
+
+---
+
+## 日常使用与 CLI 命令
+
+首次启动默认**暂停定时巡检**，建议先在 Web 总控台或 CLI 执行 **Dry-Run 演练**，核对变动明细后再执行正式同步：
+
+```sh
+# 演练（只读，不向主站写入任何数据）
+docker exec apisync python3 sync.py --config /app/data/config.json --dry-run --upstream s1
+
+# 正式同步
+docker exec apisync python3 sync.py --config /app/data/config.json --once --upstream s1
+
+# 强制同步（忽略涨跌与下架比例熔断，仍严格保留底价、隔离与外部冲突校验）
+docker exec apisync python3 sync.py --config /app/data/config.json --once --force --upstream s1
+
+# 交互式录入分组 Key（自动模式录入系统令牌时省略 --group）
+docker exec -it apisync python3 sync.py --config /app/data/config.json --set-secret --upstream s1 --group default
+
+# 账单对账（仅自动模式上游）
+docker exec apisync python3 sync.py --config /app/data/config.json --reconcile --upstream s1
+
+# 受管键级快照回滚
+docker exec apisync python3 sync.py --config /app/data/config.json --rollback <SNAPSHOT_ID> --upstream s1
+```
+
+---
+
+## 本地开发与测试
+
+使用 Python 3.12+ 在虚拟环境中运行：
+
+```sh
+python -m venv .venv
+# Linux/macOS: source .venv/bin/activate
+# Windows:     .venv\Scripts\activate
+pip install -r requirements.txt
+python -m unittest discover -s tests -v
+```
+
+测试全部基于内存 Mock 与临时 SQLite 数据库，无需连接真实站点或消耗任何费用。
+
+---
+
+## 免责声明
+
+本工具涉及上游渠道与计价配置自动化写入，强烈建议每次变更配置后先执行 **Dry-Run 演练** 核对差异，并在小流量验收后再开启定时巡检。使用者需自行核实上游结算口径与主站扣费结果。
+
+## License
+
+[MIT](LICENSE) © 2026 Bill
