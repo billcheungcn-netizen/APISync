@@ -284,6 +284,25 @@ _UPSTREAM_VIDEO_SEC_TIER_RE = re.compile(
 _UPSTREAM_VIDEO_REQ_TIER_RE = re.compile(
     r'^tier\(\s*"[^"]+"\s*,\s*(?:u\(\s*"(?:count|requests)"\s*\)\s*\*\s*([0-9]+(?:\.[0-9]+)?)|fixed\(\s*([0-9]+(?:\.[0-9]+)?)\s*\))\s*\)$'
 )
+_UPSTREAM_AUDIO_FIXED_EXPR_RE = re.compile(
+    r'^(?:tier\(\s*"[^"]+"\s*,\s*(?:fixed\(\s*([0-9]+(?:\.[0-9]+)?)\s*\)|u\(\s*"(?:count|requests)"\s*\)\s*\*\s*([0-9]+(?:\.[0-9]+)?))\s*\)|fixed\(\s*([0-9]+(?:\.[0-9]+)?)\s*\))$'
+)
+
+
+def parse_upstream_audio_expr(expr: str) -> float | None:
+    """严格白名单解析上游 /api/pricing 返回的固定按次音频/音乐 tiered_expr，拒绝按秒/多档/陌生公式。"""
+    if not isinstance(expr, str):
+        return None
+    s = expr.strip()
+    if not s:
+        return None
+    m = _UPSTREAM_AUDIO_FIXED_EXPR_RE.fullmatch(s)
+    if not m:
+        return None
+    val = float(m.group(1) or m.group(2) or m.group(3))
+    if not is_valid_positive_number(val):
+        return None
+    return val
 
 
 def parse_upstream_video_expr(expr: str) -> dict[str, Any] | None:
@@ -786,26 +805,29 @@ def resolve_model_mirror_base(
                 "warnings": warns,
             }
         if api_item.get("billing_mode") == "tiered_expr":
-            return {
-                "ok": False,
-                "status": "conflict",
-                "kind": None,
-                "payload": None,
-                "base_nums": [],
-                "expr": "",
-                "multiplies_gr": tiered_expr_multiplies_group_ratio,
-                "changed": False,
-                "reason": "上游音频模型使用 tiered_expr，无法直接按普通 model_price 镜像",
-                "warnings": warns,
-            }
-        api_base_price = (
-            api_item["model_price"]
-            if (
-                api_item["quota_type"] == 1
-                and is_valid_positive_number(api_item.get("model_price"))
+            api_base_price = parse_upstream_audio_expr(api_item.get("billing_expr", ""))
+            if api_base_price is None:
+                return {
+                    "ok": False,
+                    "status": "conflict",
+                    "kind": None,
+                    "payload": None,
+                    "base_nums": [],
+                    "expr": "",
+                    "multiplies_gr": tiered_expr_multiplies_group_ratio,
+                    "changed": False,
+                    "reason": "上游音频模型使用不受支持的 tiered_expr（仅支持固定按次表达式），需人工核实计费方式",
+                    "warnings": warns,
+                }
+        else:
+            api_base_price = (
+                api_item["model_price"]
+                if (
+                    api_item["quota_type"] == 1
+                    and is_valid_positive_number(api_item.get("model_price"))
+                )
+                else None
             )
-            else None
-        )
         if api_base_price is None:
             return {
                 "ok": False,

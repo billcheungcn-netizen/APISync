@@ -182,6 +182,152 @@ class ChatTiers(Case):
                 "kling-video-v4", self.site.opts["billing_setting.billing_expr"]
             )
 
+    def test_audio_fixed_tiered_expr_sync_and_guards(self):
+        from autosync.engine.pricing_guard import parse_upstream_audio_expr
+
+        # 1) Strict whitelist parsing
+        self.assertEqual(parse_upstream_audio_expr('tier("request", fixed(0.5))'), 0.5)
+        self.assertEqual(parse_upstream_audio_expr('tier("base", fixed(0.2))'), 0.2)
+        self.assertEqual(
+            parse_upstream_audio_expr('tier("base", u("count") * 0.15)'), 0.15
+        )
+        self.assertEqual(
+            parse_upstream_audio_expr('tier("request", u("requests") * 0.1)'), 0.1
+        )
+        self.assertEqual(parse_upstream_audio_expr("fixed(0.25)"), 0.25)
+        # Reject zero/non-positive, per-second, multi-tier, chat tier, or unknown expressions
+        for bad in (
+            "",
+            'tier("request", fixed(0))',
+            'tier("audio", u("seconds") * 0.05)',
+            'tier("base", u("characters") * 0.01)',
+            'tier("standard", p * 5 + c * 25)',
+            'u("resolution") == "720p" ? tier("720p", fixed(0.2)) : tier("1080p", fixed(0.4))',
+            'tier("request", fixed(0.5)) + 1',
+        ):
+            self.assertIsNone(parse_upstream_audio_expr(bad), f"should reject: {bad}")
+
+        # 2) End-to-end sync of music/audio fixed tiered_expr alongside a sibling video model
+        save_key(self.v, self.u, "media", "sk-mock-key")
+        self.api.data = {
+            "group_ratio": {"media": 1.0},
+            "data": [
+                {
+                    "model_name": "suno-v6-mini",
+                    "quota_type": 0,
+                    "billing_mode": "tiered_expr",
+                    "billing_expr": 'tier("request", fixed(0.5))',
+                    "model_ratio": 37.5,
+                    "completion_ratio": 1,
+                    "enable_groups": ["media"],
+                },
+                {
+                    "model_name": "lyria-4",
+                    "quota_type": 0,
+                    "billing_mode": "tiered_expr",
+                    "billing_expr": 'tier("base", u("count") * 0.2)',
+                    "model_ratio": 37.5,
+                    "completion_ratio": 1,
+                    "enable_groups": ["media"],
+                },
+                {
+                    "model_name": "lyria-3-pro",
+                    "quota_type": 0,
+                    "billing_mode": "tiered_expr",
+                    "billing_expr": 'tier("request", u("requests") * 0.15)',
+                    "model_ratio": 37.5,
+                    "completion_ratio": 1,
+                    "enable_groups": ["media"],
+                },
+                {
+                    "model_name": "lyria-3.5",
+                    "quota_type": 1,
+                    "billing_mode": "tiered_expr",
+                    "billing_expr": "fixed(0.1)",
+                    "model_price": 0,
+                    "enable_groups": ["media"],
+                },
+                {
+                    "model_name": "seedance-2.5-flash",
+                    "quota_type": 0,
+                    "billing_mode": "tiered_expr",
+                    "billing_expr": 'tier("request", fixed(0.8))',
+                    "model_ratio": 37.5,
+                    "completion_ratio": 1,
+                    "enable_groups": ["media"],
+                },
+            ],
+        }
+        self.u["model_markups"]["suno-v6-mini"] = 3.0  # 3.0 / 1.5 default = 2x alpha
+        res = self.ok()
+        self.assertEqual(res["blocked"], {})
+        self.assertEqual(res["frozen"], [])
+        self.assertEqual(
+            self.site.opts["billing_setting.billing_mode"]["s1-suno-v6-mini"],
+            "tiered_expr",
+        )
+        self.assertEqual(
+            self.site.opts["billing_setting.billing_expr"]["s1-suno-v6-mini"],
+            'tier("request", fixed(1))',
+        )
+        self.assertEqual(
+            self.site.opts["billing_setting.billing_expr"]["s1-lyria-4"],
+            'tier("request", fixed(0.2))',
+        )
+        self.assertEqual(
+            self.site.opts["billing_setting.billing_expr"]["s1-lyria-3-pro"],
+            'tier("request", fixed(0.15))',
+        )
+        self.assertEqual(
+            self.site.opts["billing_setting.billing_expr"]["s1-lyria-3.5"],
+            'tier("request", fixed(0.1))',
+        )
+
+        # 3) Normal price update on already-synced music model works without freezing sibling group
+        self.api.data["data"][1]["billing_expr"] = 'tier("base", u("count") * 0.25)'
+        res_upd = self.ok()
+        self.assertEqual(res_upd["blocked"], {})
+        self.assertEqual(res_upd["frozen"], [])
+        self.assertEqual(
+            self.site.opts["billing_setting.billing_expr"]["s1-lyria-4"],
+            'tier("request", fixed(0.25))',
+        )
+
+        # 4) Circuit breaker still trips on >2x jump (0.25 -> 1.0)
+        self.api.data["data"][1]["billing_expr"] = 'tier("base", u("count") * 1.0)'
+        res_cb = self.sync()
+        self.assertEqual(res_cb["status"], "protected")
+        self.assertTrue(res_cb["frozen"])
+
+        # 5) Unsupported per-second audio tiered_expr & below-floor audio price are still blocked
+        self.api.data["data"][1]["billing_expr"] = 'tier("base", u("count") * 0.25)'
+        self.api.data["data"].extend(
+            [
+                {
+                    "model_name": "tts-per-sec",
+                    "quota_type": 0,
+                    "billing_mode": "tiered_expr",
+                    "billing_expr": 'tier("audio", u("seconds") * 0.05)',
+                    "model_ratio": 37.5,
+                    "completion_ratio": 1,
+                    "enable_groups": ["media"],
+                },
+                {
+                    "model_name": "suno-too-cheap",
+                    "quota_type": 0,
+                    "billing_mode": "tiered_expr",
+                    "billing_expr": 'tier("request", fixed(0.001))',
+                    "model_ratio": 37.5,
+                    "completion_ratio": 1,
+                    "enable_groups": ["media"],
+                },
+            ]
+        )
+        res_guard = self.ok()
+        self.assertEqual(res_guard["blocked"].get("tts-per-sec"), "conflict")
+        self.assertEqual(res_guard["blocked"].get("suno-too-cheap"), "floor")
+        self.assertNotIn("lyria-4", res_guard["blocked"])
+
     def test_preview_skips_unbound(self):
         result = self.ok(dry=True)
         self.assertFalse(result["changes"])
