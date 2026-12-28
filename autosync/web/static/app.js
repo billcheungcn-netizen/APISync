@@ -390,7 +390,6 @@ function renderUpstreamSpecificConfig() {
   renderTags("exclude_models", "excludeModelsTags");
   renderKvList("group_markups", "number");
   renderKvList("model_markups", "number");
-  renderKvList("channel_type_overrides", "number");
   renderKvList("model_modality_overrides", "text");
   renderManualOverrides();
 }
@@ -471,9 +470,9 @@ function renderKvList(fieldKey, valType) {
     el.innerHTML = `<div class="empty">暂无配置项</div>`;
     return;
   }
-  const keyPh = fieldKey === "group_markups" || fieldKey === "channel_type_overrides" ? "上游原始分组名" : "上游原始模型名";
-  const valPh = fieldKey === "channel_type_overrides" ? "渠道类型编号(1=OpenAI/14=Anthropic/24=Gemini)" : (valType === "number" ? "加价倍数(如 1.5)" : "image/audio/video/text");
-  const step = fieldKey === "channel_type_overrides" ? "1" : "0.05";
+  const keyPh = fieldKey === "group_markups" ? "上游原始分组名" : "上游原始模型名";
+  const valPh = valType === "number" ? "加价倍数(如 1.5)" : "image/audio/video/text";
+  const step = "0.05";
   el.innerHTML = entries.map(([k, v], i) => `
     <div class="kv-row">
       <input type="text" data-kv-key="${esc(fieldKey)}" data-kv-type="${esc(valType)}" data-idx="${i}" value="${esc(k)}" placeholder="${esc(keyPh)}" />
@@ -490,9 +489,9 @@ function addKvRow(fieldKey) {
   const emptyHint = el.querySelector(".empty");
   if (emptyHint) emptyHint.remove();
   const idx = el.querySelectorAll(".kv-row").length;
-  const keyPh = fieldKey === "group_markups" || fieldKey === "channel_type_overrides" ? "上游原始分组名" : "上游原始模型名";
-  const defVal = fieldKey === "channel_type_overrides" ? "1" : (valType === "number" ? "1.5" : "image");
-  const step = fieldKey === "channel_type_overrides" ? "1" : "0.05";
+  const keyPh = fieldKey === "group_markups" ? "上游原始分组名" : "上游原始模型名";
+  const defVal = valType === "number" ? "1.5" : "image";
+  const step = "0.05";
   const row = document.createElement("div");
   row.className = "kv-row";
   row.innerHTML = `
@@ -531,7 +530,7 @@ function parseKvFromDom(fieldKey, valType, strict = false) {
         if (strict) throw new Error(`${fieldKey}[${k}] 必须是有效数字`);
         continue;
       }
-      out[k] = fieldKey === "channel_type_overrides" ? Math.trunc(n) : n;
+      out[k] = n;
     } else {
       if (!rawV) {
         if (strict) throw new Error(`${fieldKey}[${k}] 不能为空`);
@@ -551,7 +550,6 @@ function syncCurrentUpstreamFromDom(strict = false) {
   else if (strict) throw new Error("当前上游默认加价倍数必须是正数");
   u.group_markups = parseKvFromDom("group_markups", "number", strict);
   u.model_markups = parseKvFromDom("model_markups", "number", strict);
-  u.channel_type_overrides = parseKvFromDom("channel_type_overrides", "number", strict);
   u.model_modality_overrides = parseKvFromDom("model_modality_overrides", "text", strict);
 }
 
@@ -627,7 +625,7 @@ async function saveConfig() {
         locked_models: u.locked_models,
         exclude_groups: u.exclude_groups,
         exclude_models: u.exclude_models,
-        channel_type_overrides: u.channel_type_overrides,
+        channel_type_overrides: u.channel_type_overrides || {},
         model_modality_overrides: u.model_modality_overrides,
         manual_price_overrides: u.manual_price_overrides || {},
       })),
@@ -2235,7 +2233,6 @@ function applyGroupChannelTypeOverride(group, typeVal) {
     u.channel_type_overrides[group] = typeVal;
     toast(`已将分组「${group}」渠道协议覆盖为 ${fmtChannelType(typeVal)}，请点击底部「保存配置」生效`, "ok");
   }
-  renderKvList("channel_type_overrides", "number");
   markDirty();
   if (dashboardData) renderGroupsAndModels(dashboardData.upstream, getSelectedUpstreamOverview(), true);
 }
@@ -2298,9 +2295,6 @@ document.addEventListener("change", (e) => {
   if (el.dataset.kvKey || el.dataset.kvVal) {
     syncCurrentUpstreamFromDom(false);
     markDirty();
-    if (dashboardData && (el.dataset.kvKey === "channel_type_overrides" || el.dataset.kvVal === "channel_type_overrides")) {
-      renderGroupsAndModels(dashboardData.upstream, getSelectedUpstreamOverview(), true);
-    }
     if (discoveredData) renderDiscoverPanel();
   }
 });

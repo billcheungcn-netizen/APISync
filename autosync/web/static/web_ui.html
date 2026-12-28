@@ -205,7 +205,7 @@
         <div class="card-head">
           <div>
             <h2 class="card-title">分组、加密录密与受管渠道管理</h2>
-            <p class="card-sub">支持 AES-256-GCM 加密录入/更换分组 Key（自动核验 Key 可用模型归属）与在线修改主站分组键名</p>
+            <p class="card-sub">支持 AES-256-GCM 加密录密、在线修改主站分组键名，以及在「渠道协议」列切换协议（默认自动识别，常用：1=OpenAI、14=Anthropic、24=Gemini）</p>
           </div>
           <div class="btn-row">
             <input type="search" id="groupSearch" class="search-input" placeholder="搜索分组、主站分组或渠道名..." />
@@ -229,7 +229,7 @@
         <div class="overflow-x" id="modelsTableWrap"></div>
       </div>
 
-      <div class="grid-3">
+      <div class="grid-2">
         <div class="card">
           <div class="card-head">
             <div>
@@ -256,17 +256,6 @@
             <input type="text" id="newExcludeModel" placeholder="输入上游原始模型名" />
             <button class="btn btn-primary btn-sm" type="button" data-action="add-tag" data-field="exclude_models" data-input="newExcludeModel">添加</button>
           </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3 class="card-title">渠道类型覆盖 (channel_type_overrides)</h3>
-              <p class="card-sub">可直接在上表「渠道协议」列下拉切换；不填时自动识别（全图片且全支持 Gemini 自动设为 24），填写则以人工为准（1=OpenAI、14=Anthropic、24=Gemini）</p>
-            </div>
-            <button class="btn btn-ghost btn-sm" type="button" data-action="add-kv" data-field="channel_type_overrides">➕ 添加</button>
-          </div>
-          <div id="kv_channel_type_overrides"></div>
         </div>
       </div>
     </section>

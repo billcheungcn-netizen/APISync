@@ -428,8 +428,10 @@ class ChannelTypeDetectionTests(Case):
         self.assertIn("1=OpenAI", html)
         self.assertIn("14=Anthropic", html)
         self.assertIn("24=Gemini", html)
+        self.assertNotIn("kv_channel_type_overrides", html)
         self.assertIn("data-group-type-select", js)
         self.assertIn("applyGroupChannelTypeOverride", js)
+        self.assertNotIn('parseKvFromDom("channel_type_overrides"', js)
         self.assertIn(".table-type-select", css)
 
     def test_dashboard_panel_exposes_channel_type_decision_and_hint_per_group(self):
