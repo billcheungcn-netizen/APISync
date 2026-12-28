@@ -34,7 +34,7 @@
 ### 1. 准备配置与密钥
 
 ```sh
-git clone https://github.com/billcheungcn-netizen/-APISync.git APISync
+git clone https://github.com/billcheungcn-netizen/APISync.git
 cd APISync
 
 mkdir -p data secrets
