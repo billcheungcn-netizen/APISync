@@ -350,8 +350,260 @@ class DocFeedIntegrationTests(Case):
         js = (static_dir / "app.js").read_text(encoding="utf-8")
         self.assertIn("docFeedTableWrap", html)
         self.assertIn("open-doc-feed", html)
+        self.assertIn("open-doc-ai", html)
+        self.assertIn("toggle-doc-auto-sync", html)
         self.assertNotIn("onclick=", html)
         self.assertNotIn("style=", html)
         self.assertIn("openDocFeedModal", js)
+        self.assertIn("openDocAiModal", js)
+        self.assertIn("/api/doc-ai/save", js)
         self.assertIn("/api/doc-feed/preview", js)
         self.assertIn("/api/doc-feed/apply", js)
+        self.assertIn("/api/doc-feed/auto-sync", js)
+
+    def test_doc_ai_vault_aad_binding_and_double_audit_hallucination_guards(self):
+        cfg_path = self.path / "config.json"
+        cfg_path.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        rev = admin.revision(self.cfg)
+
+        # 1) Save AI config encrypts key in secrets_vault (never written to config.json)
+        saved = admin.save_doc_ai_settings(
+            cfg_path,
+            self.key,
+            {
+                "revision": rev,
+                "base_url": "https://relay.example.com/v1/chat/completions",
+                "model": "gpt-4o-mini",
+                "api_key": "sk-ai-demo-secret-key-9999",
+            },
+        )
+        self.assertTrue(saved["saved"])
+        self.assertEqual(saved["doc_ai"]["base_url"], "https://relay.example.com")
+        self.assertEqual(saved["doc_ai"]["key_source"], "vault")
+        self.assertNotIn("sk-ai-demo-secret-key-9999", cfg_path.read_text(encoding="utf-8"))
+
+        # Changing base_url without re-entering API key must fail (AAD bound to host)
+        with self.assertRaises(admin.Notice):
+            admin.save_doc_ai_settings(
+                cfg_path,
+                self.key,
+                {
+                    "revision": rev,
+                    "base_url": "https://other-relay.example.com",
+                    "model": "gpt-4o-mini",
+                    "api_key": "",
+                },
+            )
+
+        # 2) Two-round AI extract + internal audit + 3rd-round program hard checks
+        doc_text = (
+            "suno-v6-mini 按次收费 0.5元/次\n"
+            "lyria-4 按次收费 0.2元/次\n"
+            "fake-unit-model 按次收费 0.3元/次\n"
+        )
+        calls = []
+
+        def fake_ai_caller(base_url, api_key, model, sys_prompt, user_msg):
+            calls.append((base_url, api_key, model, len(calls) + 1))
+            if len(calls) == 1:
+                # Round 1: returns valid + hallucinated + unit mismatch
+                return {
+                    "models": [
+                        {"model": "suno-v6-mini", "category": "audio", "billing": "per_request", "price": 0.5, "excerpt": "suno-v6-mini 按次收费 0.5元/次"},
+                        {"model": "lyria-4", "category": "audio", "billing": "per_request", "price": 0.99, "excerpt": "lyria-4 按次收费 0.2元/次"},
+                        {"model": "fake-unit-model", "category": "audio", "billing": "per_second", "price": 0.3, "excerpt": "fake-unit-model 按次收费 0.3元/次"},
+                    ]
+                }
+            # Round 2 (AI audit): leaves lyria-4 with unverified 0.88 and fake-unit-model with wrong unit
+            # to prove Round 3 program hard verify catches BOTH!
+            return {
+                "models": [
+                    {"model": "suno-v6-mini", "category": "audio", "billing": "per_request", "price": 0.5, "excerpt": "suno-v6-mini 按次收费 0.5元/次"},
+                    {"model": "lyria-4", "category": "audio", "billing": "per_request", "price": 0.88, "excerpt": "lyria-4 按次收费 0.2元/次"},
+                    {"model": "fake-unit-model", "category": "audio", "billing": "per_second", "price": 0.3, "excerpt": "fake-unit-model 按次收费 0.3元/次"},
+                ],
+                "dropped": [],
+                "fixed_count": 1,
+            }
+
+        res = admin.preview_doc_feed(
+            cfg_path,
+            {
+                "code": "s1",
+                "engine": "ai",
+                "source_type": "text",
+                "text": doc_text,
+                "price_scale": 1.0,
+            },
+            keyfile=self.key,
+            ai_caller=fake_ai_caller,
+        )
+        self.assertEqual(len(calls), 2)  # Must run 2 rounds: extract + internal audit
+        self.assertEqual(calls[0][1], "sk-ai-demo-secret-key-9999")
+        self.assertEqual(res["engine"], "ai_audited")
+        self.assertEqual(res["verified_count"], 1)
+        self.assertEqual(res["unverified_count"], 2)
+        by_m = {x["model"]: x for x in res["items"]}
+        self.assertTrue(by_m["suno-v6-mini"]["verified"])
+        self.assertFalse(by_m["lyria-4"]["verified"])
+        self.assertTrue(any("0.88" in i for i in by_m["lyria-4"]["issues"]))
+        self.assertFalse(by_m["fake-unit-model"]["verified"])
+        self.assertTrue(any("按次" in i for i in by_m["fake-unit-model"]["issues"]))
+
+        # Clear AI config removes stored secret
+        cleared = admin.clear_doc_ai_settings(cfg_path, self.key, {"revision": rev})
+        self.assertTrue(cleared["cleared"])
+        self.assertFalse(cleared["doc_ai"]["key_set"])
+
+    def test_auto_refresh_hash_dedup_drop_guard_and_api_cross_check_conflicts(self):
+        # 1) Configure AI key and initial auto_sync feed (4 models)
+        doc_feed.save_doc_ai_config(
+            self.db,
+            self.v,
+            base_url="https://relay.example.com",
+            model="gpt-4o-mini",
+            api_key="sk-ai-auto-sync-key-1234",
+        )
+        doc_v1 = (
+            "suno-v6-mini 0.5元/次\n"
+            "lyria-4 0.2元/次\n"
+            "lyria-3-pro 0.15元/次\n"
+            "lyria-3.5 0.1元/次\n"
+        )
+        doc_feed.save_feed(
+            self.path,
+            "s1",
+            {
+                "suno-v6-mini": {"category": "audio", "billing": "per_request", "price": 0.5},
+                "lyria-4": {"category": "audio", "billing": "per_request", "price": 0.2},
+                "lyria-3-pro": {"category": "audio", "billing": "per_request", "price": 0.15},
+                "lyria-3.5": {"category": "audio", "billing": "per_request", "price": 0.1},
+            },
+            source_mode="ai_audited",
+            source_url="https://docs.example.com/pricing",
+            auto_sync=True,
+            doc_hash=doc_feed.compute_doc_hash(doc_v1),
+        )
+
+        ai_calls = []
+
+        def counting_ai(base_url, api_key, model, sys_prompt, user_msg):
+            ai_calls.append(len(ai_calls) + 1)
+            return {
+                "models": [
+                    {"model": "suno-v6-mini", "category": "audio", "billing": "per_request", "price": 0.6, "excerpt": "suno-v6-mini 0.6元/次"},
+                    {"model": "lyria-4", "category": "audio", "billing": "per_request", "price": 0.2, "excerpt": "lyria-4 0.2元/次"},
+                    {"model": "lyria-3-pro", "category": "audio", "billing": "per_request", "price": 0.15, "excerpt": "lyria-3-pro 0.15元/次"},
+                    {"model": "lyria-3.5", "category": "audio", "billing": "per_request", "price": 0.1, "excerpt": "lyria-3.5 0.1元/次"},
+                ],
+                "dropped": [],
+                "fixed_count": 0,
+            }
+
+        # Same doc hash -> 0 AI calls!
+        r_same = doc_feed.refresh_upstream_doc_feed(
+            self.path,
+            self.db,
+            self.v,
+            self.cfg,
+            "s1",
+            fetcher=lambda _u: (doc_v1, []),
+            ai_caller=counting_ai,
+        )
+        self.assertEqual(r_same["status"], "unchanged")
+        self.assertEqual(len(ai_calls), 0)
+
+        # Changed doc -> 2 AI calls (extract + audit) and updates feed atomically!
+        doc_v2 = doc_v1.replace("0.5元/次", "0.6元/次")
+        r_upd = doc_feed.refresh_upstream_doc_feed(
+            self.path,
+            self.db,
+            self.v,
+            self.cfg,
+            "s1",
+            fetcher=lambda _u: (doc_v2, []),
+            ai_caller=counting_ai,
+        )
+        self.assertEqual(r_upd["status"], "updated")
+        self.assertEqual(len(ai_calls), 2)
+        self.assertEqual(doc_feed.load_feed_models(self.path, "s1")["suno-v6-mini"]["price"], 0.6)
+
+        # Drop guard: if AI suddenly drops >50% models (only returns 1 of 4), keep old 4 models!
+        doc_v3 = doc_v2 + "\nupdated\n"
+
+        def flaky_ai(*_args):
+            return {
+                "models": [
+                    {"model": "suno-v6-mini", "category": "audio", "billing": "per_request", "price": 0.6, "excerpt": "suno-v6-mini 0.6元/次"},
+                ]
+            }
+
+        r_drop = doc_feed.refresh_upstream_doc_feed(
+            self.path,
+            self.db,
+            self.v,
+            self.cfg,
+            "s1",
+            fetcher=lambda _u: (doc_v3, []),
+            ai_caller=flaky_ai,
+        )
+        self.assertEqual(r_drop["status"], "protected")
+        self.assertEqual(len(doc_feed.load_feed_models(self.path, "s1")), 4)
+
+        # 2) Cross-check with live /api/pricing: shape conflict & >=3x diff block ONLY the bad models
+        save_key(self.v, self.u, "media", "sk-mock-key")
+        self.cfg["local_site"]["managed_video_plugin"] = True
+        doc_feed.save_feed(
+            self.path,
+            "s1",
+            {
+                # Good: doc 0.25 vs API 0.2 (<3x) -> higher-of-two (0.25) wins
+                "suno-ok": {"category": "audio", "billing": "per_request", "price": 0.25},
+                # Bad: >=3x divergence (doc 0.9 vs API 0.2) -> blocked as conflict
+                "suno-3x-conflict": {"category": "audio", "billing": "per_request", "price": 0.9},
+                # Bad: shape conflict (doc per_request vs API per_second) -> blocked as conflict
+                "kling-shape-conflict": {"category": "video", "billing": "per_request", "price": 0.5},
+            },
+            auto_sync=False,
+        )
+        self.api.data = {
+            "group_ratio": {"media": 1.0},
+            "data": [
+                {
+                    "model_name": "suno-ok",
+                    "quota_type": 0,
+                    "billing_mode": "tiered_expr",
+                    "billing_expr": 'tier("request", fixed(0.2))',
+                    "model_ratio": 37.5,
+                    "completion_ratio": 1,
+                    "enable_groups": ["media"],
+                },
+                {
+                    "model_name": "suno-3x-conflict",
+                    "quota_type": 0,
+                    "billing_mode": "tiered_expr",
+                    "billing_expr": 'tier("request", fixed(0.2))',
+                    "model_ratio": 37.5,
+                    "completion_ratio": 1,
+                    "enable_groups": ["media"],
+                },
+                {
+                    "model_name": "kling-shape-conflict",
+                    "quota_type": 0,
+                    "billing_mode": "tiered_expr",
+                    "billing_expr": 'tier("video", u("seconds") * 0.2)',
+                    "model_ratio": 37.5,
+                    "completion_ratio": 1,
+                    "enable_groups": ["media"],
+                },
+            ],
+        }
+        res = self.ok()
+        # Only the 2 conflicting models are blocked; sibling suno-ok still syncs at 0.25!
+        self.assertEqual(res["blocked"].get("suno-3x-conflict"), "conflict")
+        self.assertEqual(res["blocked"].get("kling-shape-conflict"), "conflict")
+        self.assertNotIn("suno-ok", res["blocked"])
+        self.assertEqual(
+            self.site.opts["billing_setting.billing_expr"]["s1-suno-ok"],
+            'tier("request", fixed(0.25))',
+        )

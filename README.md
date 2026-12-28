@@ -77,9 +77,10 @@ New API 后台本身已经提供了「上游倍率同步」功能，但它与 AP
   - 自动镜像上游 `ModelPrice`、`ModelRatio`、`CompletionRatio` 及线性/视频/固定按次音频 `tiered_expr`；
   - 写入主站采用「先涨后降」确定性有序步骤，支持受管键级快照回滚，绝不覆盖手工定价；
   - 单轮与累计最终实售价联合熔断、最低实售价底价护栏、连续缺失下架防抖与 24h 下架比例熔断。
-- **内置外部文档价目源（零代码导入 + 双源防倒挂）**：
-  - 针对部分仅在网页文档/表格中标价的上游，总控台「定价与白名单」页内置「导入/解析文档价」向导，支持直接粘贴网页/飞书/Excel 表格（TSV/CSV/Markdown/HTML/JSON）或抓取公开 HTTPS 文档网址；
-  - 强制原文数字核对、自定义币种换算系数与勾选预览后入库至 `data/feeds/<code>.json`，同步时自动与上游 `/api/pricing` 双源取高防倒挂，并全程受底价护栏与熔断保护。
+- **内置外部文档价目源（规则解析 + 可选 AI 定时自动跟进与双重复检）**：
+  - 针对部分仅在网页文档/表格中标价的上游，总控台「定价与白名单」页内置「导入/解析文档价」与「配置 AI 中转站」功能，支持直接粘贴表格（TSV/CSV/Markdown/HTML/JSON）或抓取公开 HTTPS 文档网址；
+  - 可填写任意 OpenAI 兼容中转站地址与 API Key（AES-256-GCM 密文绑定域名落库，绝不写进 `config.json`），开启**定时巡检 AI 自动跟进**：文档内容未变化时 0 调用，内容变动时自动执行**「AI 第 1 轮提取 → AI 第 2 轮内部比对复检 → 程序原文数字/单位硬核对 + 防模型数骤降保护」**；
+  - 同步时与上游实时 `/api/pricing` 交叉互验：**计费形态冲突或价差 ≥ 3 倍自动单模型拦截告警**，正常差异取高防倒挂，全程受底价护栏与联合熔断保护。
 - **托管通用视频任务插件**：内置品牌中性的 `plugins/universal-video-relay.js`（`/v1/videos`），支持多上游带前缀模型共存、按秒/分辨率/按次计费以及任务失败自动全额退费。
 - **账单对账与止损隔离**：支持自动模式上游拉取真实消费账单与主站实收比对，识别倒挂亏损并支持人工解除隔离。
 - **高安全标准**：
@@ -149,6 +150,9 @@ docker exec apisync python3 sync.py --config /app/data/config.json --rollback <S
 
 # 从本地文档/表格文件预览并导入外部文档价目源（去掉 --apply 仅预览，加 --merge 合并到现有文档价）
 docker exec apisync python3 sync.py --config /app/data/config.json --import-doc --upstream s1 --doc-file /app/data/pricing.md --price-scale 1.0 --apply --merge
+
+# 使用已加密保存的 AI 中转站抓取公开文档、内部复检并开启定时巡检自动跟进
+docker exec apisync python3 sync.py --config /app/data/config.json --import-doc --upstream s1 --doc-url https://docs.example.com/pricing --use-ai --apply --auto-sync
 ```
 
 ---

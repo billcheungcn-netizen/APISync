@@ -1,8 +1,9 @@
-"""通用文档读价引擎：确定性表格/JSON/CSV/Markdown解析 + 原文数字核对 + 外部价目表存储。"""
+"""通用文档读价引擎：确定性表格解析 + 可选 AI 实时抓取与双重复检 + 外部价目表存储。"""
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import math
@@ -31,11 +32,20 @@ from ..engine.pricing_guard import (
 from ..security import host
 
 MAX_DOC_CHARS = 120_000
+MAX_AI_INPUT_CHARS = 48_000
 MAX_FEED_MODELS = 2000
 _CODE_RE = re.compile(r"^[a-z][a-z0-9]{1,9}$")
+DOC_AI_SECRET_KEY = "doc_ai:api_key"
+DOC_AI_DEFAULT_MODEL = "gpt-4o-mini"
 
 _VALID_CATEGORIES = ("video", "audio", "image", "text")
 _VALID_BILLINGS = ("per_request", "per_second", "per_second_res", "token_ratio")
+
+
+def compute_doc_hash(raw_text: str) -> str:
+    """对文档正文做空白归一化后计算 SHA-256 指纹，用于定时巡检去重（内容未变则 0 AI 调用）。"""
+    normalized = "\n".join(" ".join(ln.split()) for ln in (raw_text or "").splitlines() if ln.strip())
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 # -------------------------
@@ -222,13 +232,31 @@ def item_raw_numbers(item: dict[str, Any]) -> list[float]:
     return []
 
 
+def verify_unit_consistency(excerpt: str, raw_item: dict[str, Any]) -> list[str]:
+    """程序级单位一致性校验：防止 AI 把 /次 误标成按秒，或把 /秒 误标成按次。"""
+    ex = (excerpt or "").strip()
+    if not ex:
+        return []
+    billing = str(raw_item.get("billing") or "").strip().lower()
+    has_sec = bool(re.search(r"/\s*(?:秒|s|sec|second)s?(?![A-Za-z])", ex, re.I))
+    has_req = bool(
+        re.search(r"/\s*(?:次|张|首|条|个|req|request|image|img|song|call)", ex, re.I)
+    )
+    issues: list[str] = []
+    if billing in ("per_second", "per_second_res") and has_req and not has_sec:
+        issues.append("原文摘录为按次(/次)，但提取结果为按秒计费")
+    if billing == "per_request" and has_sec and not has_req:
+        issues.append("原文摘录为按秒(/秒)，但提取结果为按次计费")
+    return issues
+
+
 def verify_item_against_source(
     raw_text: str,
     model_name: str,
     raw_item: dict[str, Any],
     source_nums: set[str] | None = None,
 ) -> tuple[bool, list[str]]:
-    """校验模型名和所有原始价格数字是否真实出现在文档原文中（防编造价格）。"""
+    """校验模型名、所有原始价格数字及计费单位是否与文档原文一致（防 AI 幻觉）。"""
     issues: list[str] = []
     if not raw_text:
         return False, ["缺少原文内容"]
@@ -262,6 +290,7 @@ def verify_item_against_source(
             continue
         if _canonical_num_str(v) not in nums_in_src:
             issues.append(f"原文未找到数字 {fmt_num(v)} ({label})")
+    issues.extend(verify_unit_consistency(str(raw_item.get("excerpt") or ""), raw_item))
     return (len(issues) == 0), issues
 
 
@@ -841,13 +870,15 @@ def parse_deterministic(
             raw_models = _parse_free_lines(raw_text)
             detected_format = "lines"
 
-    return _build_preview_items(
+    res = _build_preview_items(
         raw_text,
         raw_models,
         price_scale=price_scale,
         source_nums=source_nums,
         engine=detected_format,
     )
+    res["doc_hash"] = compute_doc_hash(raw_text)
+    return res
 
 
 def _build_preview_items(
@@ -897,7 +928,235 @@ def _build_preview_items(
 
 
 # -------------------------
-# 5. 外部价目表原子存储与严格校验（data/feeds/<code>.json）
+# 5. 引擎 B：AI 实时抓取 + 内部比对复检（OpenAI 兼容中转站 + 程序硬核对）
+# -------------------------
+
+_AI_EXTRACT_PROMPT = """你是一个严谨的 API 价目表提取器。请只从用户提供的文档原文中提取有明确价格的模型，返回纯 JSON，不要包含任何解释文字或 Markdown 代码块。
+
+严格规则：
+1. 绝不编造或推算原文中没有出现的数字，也不要自行换算汇率。
+2. 仅提取以下 4 种计费方式之一：
+   - per_request: 固定按次/按张/按首，字段 {"model","category","billing":"per_request","price":数字,"excerpt":"原文片段"}
+   - per_second: 单一按秒计费，字段 {"model","category":"video","billing":"per_second","price":数字,"excerpt":"原文片段"}
+   - per_second_res: 按分辨率每秒计费，字段 {"model","category":"video","billing":"per_second_res","tiers":{"720p":数字,"1080p":数字},"excerpt":"原文片段"}
+   - token_ratio: 文本按 Token 计费，字段 {"model","category":"text","billing":"token_ratio","input_price_per_1m":数字,"output_price_per_1m":数字,"excerpt":"原文片段"}（若原文直接写模型倍率与补全倍率则用 "model_ratio" 与 "completion_ratio"）
+3. 如果一行用斜杠合并了多个模型变体（如 "model-480p / 720p" 且价格分别为 "480p ¥3.25/次; 720p ¥4.55/次"），请拆分成独立模型条目，并在每条附加 "source_label" 填写原文里出现的基础模型名。
+4. category 只能是 "video" | "audio" | "image" | "text"。
+5. 纯规格参数表（无价格）、写着"按现网计费"、或价格为 0 的模型直接跳过，不要输出。
+6. 输出 JSON 格式必须为：{"models":[...]}。"""
+
+_AI_AUDIT_PROMPT = """你是一个严格的 API 定价审计员。你会收到：
+1. 文档原文；
+2. 第一轮 AI 提取的候选价格表；
+3. 程序确定性规则解析出的对照参考（可能不完整，仅供交叉核对）。
+
+请把候选价格表逐条对照文档原文复检，检查以下致命错误：
+- 严禁把规格参数（如 4K、10种、4-45秒）当成价格；
+- 严禁把按次(/次)误标成按秒(/秒)，或把按秒(/秒)误标成按次(/次)；
+- 严禁把斜杠合并的多变体模型价格张冠李戴；
+- 严禁遗漏文档中明确标价的模型或漏掉某个分辨率档位；
+- 所有价格数字必须与原文完全一致，不得自行换算汇率。
+
+只返回纯 JSON，格式必须为：
+{"models":[...], "dropped":[{"model":"...","reason":"..."}], "fixed_count": 整数}
+其中 "models" 为复检通过/修正后的最终完整模型数组（每项字段格式与提取要求完全一致，保留 excerpt）。"""
+
+
+def normalize_ai_base_url(raw_url: str) -> str:
+    """规范化用户填入的 OpenAI 兼容中转站地址，自动去除末尾 /v1/chat/completions 或 /v1。"""
+    s = str(raw_url or "").strip().rstrip("/")
+    for suffix in ("/v1/chat/completions", "/chat/completions", "/v1"):
+        if s.lower().endswith(suffix):
+            s = s[: -len(suffix)].rstrip("/")
+            break
+    h = host(s)
+    if s != "https://" + h:
+        raise ValueError("AI 中转站地址必须是合法的公网 HTTPS 域名（如 https://api.example.com）")
+    return s
+
+
+def _strip_json_fences(text: str) -> str:
+    s = (text or "").strip()
+    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", s, re.I)
+    if m:
+        return m.group(1).strip()
+    start = s.find("{")
+    end = s.rfind("}")
+    if start != -1 and end > start:
+        return s[start : end + 1]
+    return s
+
+
+def call_openai_compatible_json(
+    base_url: str,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    user_content: str,
+) -> dict[str, Any]:
+    """SSRF-safe 调用 OpenAI 兼容 /v1/chat/completions 并解析纯 JSON 响应。"""
+    clean_base = normalize_ai_base_url(base_url)
+    key = str(api_key or "").strip()
+    if not key:
+        raise ValueError("请先配置 AI 中转站 API Key")
+    model_name = str(model or "").strip()
+    if not model_name or len(model_name) > 128 or any(c.isspace() for c in model_name):
+        raise ValueError("AI 模型名格式无效")
+
+    payload = {
+        "model": model_name,
+        "temperature": 0,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ],
+    }
+    req = http.Request(
+        clean_base + "/v1/chat/completions",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + key,
+            "User-Agent": "autosync-doc-ai/1",
+        },
+        method="POST",
+    )
+    deadline = time.monotonic() + 75
+    try:
+        with http.build_opener(
+            NoRedirect(), http.ProxyHandler({}), PublicHTTPS()
+        ).open(req, timeout=60) as res:
+            body = bytearray()
+            while True:
+                part = res.read1(65536)
+                if not part:
+                    break
+                body.extend(part)
+                if len(body) > 2_097_152 or time.monotonic() > deadline:
+                    raise RemoteError("AI 接口响应超限或超时")
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise RemoteError(f"AI 中转站调用失败：HTTP {exc.code}") from None
+    except RemoteError:
+        raise
+    except (OSError, ValueError):
+        raise RemoteError("AI 中转站连接失败或被拒绝") from None
+
+    try:
+        resp = json.loads(body.decode("utf-8"))
+        content = resp["choices"][0]["message"]["content"]
+        if isinstance(content, list):
+            content = "".join(
+                str(p.get("text") or "") for p in content if isinstance(p, dict)
+            )
+        parsed = json.loads(_strip_json_fences(str(content)))
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise RemoteError("AI 返回内容不是有效的 JSON 结构，请重试或更换模型") from None
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("models"), list):
+        raise RemoteError("AI 返回 JSON 缺少 models 列表")
+    return parsed
+
+
+def _entries_list_to_map(entries: list[Any]) -> dict[str, dict[str, Any]]:
+    raw_models: dict[str, dict[str, Any]] = {}
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        m_name = str(entry.get("model") or entry.get("model_name") or "").strip()
+        if m_name:
+            raw_models[m_name] = dict(entry)
+    return raw_models
+
+
+def parse_with_ai_and_audit(
+    raw_text: str,
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    html_tables: list[list[list[str]]] | None = None,
+    price_scale: float = 1.0,
+    caller=None,
+) -> dict[str, Any]:
+    """
+    三步 AI 文档解析与内部复检闭环：
+      1) 第 1 轮 AI 提取；
+      2) 第 2 轮 AI 内部比对复检（结合文档原文 + 程序确定性表格解析器对照参考）；
+      3) 第 3 轮程序确定性硬复检（原文数字核对 + 单位一致性核对 + 确定性结果差异提示）。
+    """
+    fn = caller or call_openai_compatible_json
+    doc_snippet = (raw_text or "")[:MAX_AI_INPUT_CHARS]
+
+    # 对照基线：程序确定性规则解析
+    det_ref = parse_deterministic(raw_text, html_tables=html_tables, price_scale=1.0)
+    det_map = {it["model"]: it["entry"] for it in det_ref["items"] if it["verified"]}
+
+    # 第 1 轮：AI 提取
+    step1 = fn(
+        base_url,
+        api_key,
+        model,
+        _AI_EXTRACT_PROMPT,
+        "请从以下文档原文中提取模型价格表（严格只输出 JSON）：\n\n" + doc_snippet,
+    )
+    step1_models = step1.get("models") or []
+
+    # 第 2 轮：AI 内部对照原文复检
+    audit_user_msg = (
+        "【文档原文】\n"
+        + doc_snippet
+        + "\n\n【第一轮 AI 提取结果】\n"
+        + json.dumps(step1_models, ensure_ascii=False)
+        + "\n\n【程序确定性解析对照参考（可能不完整）】\n"
+        + json.dumps(det_map, ensure_ascii=False)
+        + "\n\n请逐条复检并返回最终 JSON："
+    )
+    step2 = fn(base_url, api_key, model, _AI_AUDIT_PROMPT, audit_user_msg)
+    audited_raw = _entries_list_to_map(step2.get("models") or [])
+    dropped = step2.get("dropped") if isinstance(step2.get("dropped"), list) else []
+    fixed_count = int(step2.get("fixed_count") or 0) if isinstance(step2.get("fixed_count"), int) else 0
+
+    # 第 3 轮：程序确定性硬复检（原文数字 + 单位一致性）
+    source_nums = extract_source_number_set(raw_text)
+    preview = _build_preview_items(
+        raw_text,
+        audited_raw,
+        price_scale=price_scale,
+        source_nums=source_nums,
+        engine="ai_audited",
+    )
+
+    # 补充与确定性解析器的一致性标记（供审阅与日志）
+    det_disagreements = 0
+    for it in preview["items"]:
+        m_name = it["model"]
+        if m_name in det_map:
+            det_entry = det_map[m_name]
+            if det_entry.get("billing") != it["billing"]:
+                det_disagreements += 1
+                it["issues"].append(
+                    f"与规则解析计费形态不一致（规则={det_entry.get('billing')}，AI={it['billing']}）"
+                )
+                it["verified"] = False
+
+    preview["verified_count"] = sum(1 for x in preview["items"] if x["verified"])
+    preview["unverified_count"] = sum(1 for x in preview["items"] if not x["verified"])
+    preview["doc_hash"] = compute_doc_hash(raw_text)
+    preview["audit_summary"] = {
+        "round1_count": len(step1_models),
+        "round2_count": len(audited_raw),
+        "ai_fixed_count": fixed_count,
+        "ai_dropped_count": len(dropped),
+        "det_ref_count": len(det_map),
+        "det_disagreements": det_disagreements,
+        "verified_count": preview["verified_count"],
+        "unverified_count": preview["unverified_count"],
+    }
+    return preview
+
+
+# -------------------------
+# 6. 外部价目表原子存储、AI 自动跟进刷新与严格校验（data/feeds/<code>.json）
 # -------------------------
 
 
@@ -937,14 +1196,20 @@ def load_feed_meta(folder: str | Path, code: str) -> dict[str, Any] | None:
         if not isinstance(raw, dict):
             return None
         models = validate_feed_models(raw.get("models") or {})
+        ps = float(raw.get("price_scale") or 1.0)
         return {
             "schema_version": int(raw.get("schema_version") or 1),
             "updated_at": int(raw.get("updated_at") or 0),
             "source_mode": str(raw.get("source_mode") or "table"),
             "source_url": str(raw.get("source_url") or ""),
-            "price_scale": float(raw.get("price_scale") or 1.0)
-            if math.isfinite(float(raw.get("price_scale") or 1.0))
-            else 1.0,
+            "price_scale": ps if (math.isfinite(ps) and ps > 0) else 1.0,
+            "auto_sync": bool(raw.get("auto_sync", False)),
+            "doc_hash": str(raw.get("doc_hash") or ""),
+            "last_checked_at": int(raw.get("last_checked_at") or 0),
+            "last_audit_summary": raw.get("last_audit_summary")
+            if isinstance(raw.get("last_audit_summary"), dict)
+            else None,
+            "last_error": str(raw.get("last_error") or ""),
             "models": models,
         }
     except (OSError, ValueError, TypeError):
@@ -961,27 +1226,60 @@ def save_feed(
     code: str,
     models: dict[str, dict[str, Any]],
     *,
-    source_mode: str = "table",
-    source_url: str = "",
-    price_scale: float = 1.0,
+    source_mode: str | None = None,
+    source_url: str | None = None,
+    price_scale: float | None = None,
     merge: bool = False,
+    auto_sync: bool | None = None,
+    doc_hash: str | None = None,
+    last_checked_at: int | None = None,
+    last_audit_summary: dict[str, Any] | None = None,
+    last_error: str | None = None,
 ) -> dict[str, Any]:
     path = _feed_path(folder, code)
+    prev = load_feed_meta(folder, code)
     clean_new = validate_feed_models(models)
-    if merge:
-        existing = load_feed_models(folder, code)
+    if merge and prev:
+        existing = dict(prev["models"])
         existing.update(clean_new)
         final_models = existing
     else:
         final_models = clean_new
     if len(final_models) > MAX_FEED_MODELS:
         raise ValueError(f"单上游外部价目表最多包含 {MAX_FEED_MODELS} 个模型")
+    now_ts = int(time.time())
+    eff_scale = (
+        price_scale
+        if (price_scale is not None and is_valid_positive_number(price_scale))
+        else (prev["price_scale"] if prev else 1.0)
+    )
     payload = {
         "schema_version": 1,
-        "updated_at": int(time.time()),
-        "source_mode": str(source_mode or "table")[:32],
-        "source_url": str(source_url or "")[:512],
-        "price_scale": round_num(price_scale, 6) if is_valid_positive_number(price_scale) else 1.0,
+        "updated_at": now_ts,
+        "source_mode": str(
+            source_mode if source_mode is not None else (prev["source_mode"] if prev else "table")
+        )[:32],
+        "source_url": str(
+            source_url if source_url is not None else (prev["source_url"] if prev else "")
+        )[:512],
+        "price_scale": round_num(eff_scale, 6),
+        "auto_sync": bool(prev["auto_sync"] if (auto_sync is None and prev) else (auto_sync or False)),
+        "doc_hash": str(prev["doc_hash"] if (doc_hash is None and prev) else (doc_hash or ""))[:128],
+        "last_checked_at": int(
+            last_checked_at
+            if last_checked_at is not None
+            else (now_ts if doc_hash else (prev["last_checked_at"] if prev else 0))
+        ),
+        "last_audit_summary": (
+            last_audit_summary
+            if last_audit_summary is not None
+            else (prev["last_audit_summary"] if prev else None)
+        ),
+        "last_error": str(
+            last_error
+            if last_error is not None
+            else (prev["last_error"] if prev else "")
+        )[:240],
         "models": final_models,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -995,6 +1293,44 @@ def save_feed(
     finally:
         Path(tmp).unlink(missing_ok=True)
     return payload
+
+
+def set_feed_auto_sync(
+    folder: str | Path,
+    code: str,
+    *,
+    auto_sync: bool,
+    source_url: str | None = None,
+    price_scale: float | None = None,
+) -> dict[str, Any]:
+    """配置或切换单上游的「定时巡检 AI 自动跟进」开关（支持首次尚未导入模型时预先开启）。"""
+    prev = load_feed_meta(folder, code)
+    final_url = str(source_url if source_url is not None else (prev["source_url"] if prev else "")).strip()
+    if auto_sync:
+        if not final_url:
+            raise ValueError("开启定时 AI 自动跟进前，请先填写公开文档 HTTPS 网址")
+        # 校验 URL 合法性（公网 HTTPS）
+        parsed = urlsplit(final_url)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError("文档地址必须是合法的公网 HTTPS URL")
+        host(final_url)
+    final_scale = (
+        price_scale
+        if (price_scale is not None and is_valid_positive_number(price_scale))
+        else (prev["price_scale"] if prev else 1.0)
+    )
+    return save_feed(
+        folder,
+        code,
+        prev["models"] if prev else {},
+        source_mode=prev["source_mode"] if prev else "ai_audited",
+        source_url=final_url,
+        price_scale=final_scale,
+        merge=False,
+        auto_sync=bool(auto_sync),
+        doc_hash=prev["doc_hash"] if (prev and final_url == prev["source_url"]) else "",
+        last_error="",
+    )
 
 
 def delete_feed(folder: str | Path, code: str, model: str | None = None) -> dict[str, Any]:
@@ -1011,7 +1347,7 @@ def delete_feed(folder: str | Path, code: str, model: str | None = None) -> dict
     models = dict(meta["models"])
     existed = model in models
     models.pop(model, None)
-    if not models:
+    if not models and not meta["auto_sync"]:
         path.unlink(missing_ok=True)
         return {"deleted": existed, "remaining": 0}
     save_feed(
@@ -1022,5 +1358,281 @@ def delete_feed(folder: str | Path, code: str, model: str | None = None) -> dict
         source_url=meta["source_url"],
         price_scale=meta["price_scale"],
         merge=False,
+        auto_sync=meta["auto_sync"],
+        doc_hash=meta["doc_hash"],
+        last_checked_at=meta["last_checked_at"],
+        last_audit_summary=meta["last_audit_summary"],
+        last_error=meta["last_error"],
     )
     return {"deleted": existed, "remaining": len(models)}
+
+
+# -------------------------
+# 7. 全局 AI 中转站凭据（kv_settings + AES-256-GCM 密库）与定时巡检自动刷新
+# -------------------------
+
+
+def _doc_ai_aad(base_url: str) -> list[str]:
+    return ["doc_ai", host(base_url)]
+
+
+def get_doc_ai_status(db, vault, cfg: dict[str, Any]) -> dict[str, Any]:
+    from ..storage.repo import get_setting
+
+    saved_url = (get_setting(db, "doc_ai_base_url") or "").strip()
+    base_url = saved_url or str((cfg.get("local_site") or {}).get("base_url") or "").strip()
+    model = (get_setting(db, "doc_ai_model") or "").strip() or DOC_AI_DEFAULT_MODEL
+    key_source = "none"
+    fingerprint = ""
+    key_mismatch = False
+    if base_url:
+        try:
+            val, fp = vault.get_named(DOC_AI_SECRET_KEY, _doc_ai_aad(base_url))
+            if val:
+                key_source = "vault"
+                fingerprint = fp
+        except ValueError:
+            key_mismatch = True
+    if key_source == "none":
+        env_key = (os.environ.get("DOC_AI_API_KEY") or "").strip()
+        if env_key:
+            key_source = "env"
+            fingerprint = "****" + env_key[-3:] if len(env_key) >= 4 else "****"
+    return {
+        "base_url": base_url,
+        "model": model,
+        "key_set": key_source != "none",
+        "key_source": key_source,
+        "key_fingerprint": fingerprint,
+        "key_mismatch": key_mismatch,
+    }
+
+
+def resolve_doc_ai_credentials(
+    db,
+    vault,
+    cfg: dict[str, Any],
+    *,
+    override_base_url: str = "",
+    override_model: str = "",
+    override_api_key: str = "",
+) -> tuple[str, str, str]:
+    from ..storage.repo import get_setting
+
+    raw_url = (
+        str(override_base_url or "").strip()
+        or (get_setting(db, "doc_ai_base_url") or "").strip()
+        or str((cfg.get("local_site") or {}).get("base_url") or "").strip()
+    )
+    clean_base = normalize_ai_base_url(raw_url)
+    model = (
+        str(override_model or "").strip()
+        or (get_setting(db, "doc_ai_model") or "").strip()
+        or DOC_AI_DEFAULT_MODEL
+    )
+    api_key = str(override_api_key or "").strip()
+    if not api_key:
+        val, _ = vault.get_named(DOC_AI_SECRET_KEY, _doc_ai_aad(clean_base))
+        if val:
+            api_key = val
+    if not api_key:
+        api_key = (os.environ.get("DOC_AI_API_KEY") or "").strip()
+    if not api_key:
+        raise ValueError("尚未配置 AI 中转站 API Key，请先在「🤖 配置 AI 中转站」中录入并加密保存")
+    return clean_base, model, api_key
+
+
+def save_doc_ai_config(
+    db,
+    vault,
+    *,
+    base_url: str,
+    model: str,
+    api_key: str = "",
+) -> dict[str, Any]:
+    from ..storage.db import transaction
+    from ..storage.repo import get_setting, set_setting
+
+    clean_base = normalize_ai_base_url(base_url)
+    clean_model = str(model or "").strip()
+    if not clean_model or len(clean_model) > 128 or any(c.isspace() for c in clean_model):
+        raise ValueError("AI 模型名格式无效")
+    prev_url = (get_setting(db, "doc_ai_base_url") or "").strip()
+    clean_key = str(api_key or "").strip()
+    if not clean_key:
+        # 未输入新 Key 时：若更换了中转站域名，旧密文 AAD 不再匹配，强制要求重新录入 Key
+        if prev_url and prev_url != clean_base:
+            raise ValueError("更换中转站地址后，请重新输入对应的 API Key（密文绑定域名 AAD）")
+        existing, _ = vault.get_named(DOC_AI_SECRET_KEY, _doc_ai_aad(clean_base))
+        if not existing and not (os.environ.get("DOC_AI_API_KEY") or "").strip():
+            raise ValueError("首次保存 AI 中转站配置必须填写 API Key")
+    set_setting(db, "doc_ai_base_url", clean_base)
+    set_setting(db, "doc_ai_model", clean_model)
+    if clean_key:
+        with transaction(db):
+            vault.put_named(DOC_AI_SECRET_KEY, _doc_ai_aad(clean_base), clean_key)
+    return {"base_url": clean_base, "model": clean_model}
+
+
+def clear_doc_ai_config(db, vault) -> None:
+    from ..storage.db import transaction
+
+    with transaction(db):
+        vault.delete_named(DOC_AI_SECRET_KEY)
+        db.execute("DELETE FROM kv_settings WHERE key IN ('doc_ai_base_url', 'doc_ai_model')")
+
+
+def refresh_upstream_doc_feed(
+    folder: str | Path,
+    db,
+    vault,
+    cfg: dict[str, Any],
+    code: str,
+    *,
+    dry: bool = False,
+    force: bool = False,
+    fetcher=None,
+    ai_caller=None,
+) -> dict[str, Any]:
+    """
+    定时巡检 / 同步前自动检查并刷新上游外部文档价：
+      - 未开启 auto_sync 或无 source_url -> 直接返回现有 models（0 网络、0 AI）；
+      - 拉取文档并算 SHA-256 哈希，未变化 -> 复用旧价目表（0 AI 调用）；
+      - 文档已变化 -> 走「AI 第 1 轮提取 → AI 第 2 轮内部复检 → 程序第 3 轮硬复检 + 防暴跌保护」；
+      - 任何抓取/AI/复检异常 -> Fail-Closed 保留上一版旧价目表并记录告警，不覆盖线上。
+    """
+    meta = load_feed_meta(folder, code)
+    if not meta or not meta["auto_sync"] or not meta["source_url"]:
+        return {
+            "status": "skipped",
+            "models": dict(meta["models"]) if meta else {},
+            "warnings": [],
+        }
+
+    old_models = dict(meta["models"])
+    now_ts = int(time.time())
+    fetch_fn = fetcher or fetch_doc_url
+    try:
+        raw_text, html_tables = fetch_fn(meta["source_url"])
+    except Exception as exc:  # noqa: BLE001
+        err = f"文档抓取失败: {type(exc).__name__}"
+        if not dry:
+            save_feed(folder, code, old_models, merge=False, last_checked_at=now_ts, last_error=err)
+        return {
+            "status": "failed",
+            "error": err,
+            "models": old_models,
+            "warnings": [f"AI 文档巡检跳过（{err}），已沿用上一版文档价"],
+        }
+
+    new_hash = compute_doc_hash(raw_text)
+    if not force and meta["doc_hash"] and new_hash == meta["doc_hash"]:
+        if not dry:
+            save_feed(folder, code, old_models, merge=False, last_checked_at=now_ts, last_error="")
+        return {
+            "status": "unchanged",
+            "doc_hash": new_hash,
+            "models": old_models,
+            "warnings": [],
+        }
+
+    try:
+        ai_base, ai_model, ai_key = resolve_doc_ai_credentials(db, vault, cfg)
+        preview = parse_with_ai_and_audit(
+            raw_text,
+            base_url=ai_base,
+            api_key=ai_key,
+            model=ai_model,
+            html_tables=html_tables,
+            price_scale=meta["price_scale"],
+            caller=ai_caller,
+        )
+    except Exception as exc:  # noqa: BLE001
+        err = f"AI 提取复检失败: {exc}" if isinstance(exc, (ValueError, RemoteError)) else f"AI 提取复检失败: {type(exc).__name__}"
+        if not dry:
+            save_feed(folder, code, old_models, merge=False, last_checked_at=now_ts, last_error=err)
+        return {
+            "status": "failed",
+            "error": err,
+            "models": old_models,
+            "warnings": [f"{err}，已沿用上一版文档价"],
+        }
+
+    verified_models = {
+        it["model"]: it["entry"]
+        for it in preview["items"]
+        if it["verified"]
+    }
+    audit_summary = preview.get("audit_summary") or {}
+
+    if not verified_models:
+        err = "AI 复检后无通过原文核对的有效价格条目"
+        if not dry:
+            save_feed(
+                folder,
+                code,
+                old_models,
+                merge=False,
+                last_checked_at=now_ts,
+                last_audit_summary=audit_summary,
+                last_error=err,
+            )
+        return {
+            "status": "protected",
+            "error": err,
+            "models": old_models,
+            "audit_summary": audit_summary,
+            "warnings": [f"AI 文档复检保护拦截（{err}），已沿用上一版文档价"],
+        }
+
+    # 防模型数量暴跌保护（已有 >=4 个模型时，新结果不得骤降超过一半）
+    if not force and len(old_models) >= 4 and len(verified_models) < len(old_models) * 0.5:
+        err = f"新提取核准模型数({len(verified_models)})较上一版({len(old_models)})骤降超过 50%"
+        if not dry:
+            save_feed(
+                folder,
+                code,
+                old_models,
+                merge=False,
+                last_checked_at=now_ts,
+                last_audit_summary=audit_summary,
+                last_error=err,
+            )
+        return {
+            "status": "protected",
+            "error": err,
+            "models": old_models,
+            "audit_summary": audit_summary,
+            "warnings": [f"AI 文档复检防暴跌拦截（{err}），已沿用上一版文档价"],
+        }
+
+    if not dry:
+        save_feed(
+            folder,
+            code,
+            verified_models,
+            source_mode="ai_audited",
+            source_url=meta["source_url"],
+            price_scale=meta["price_scale"],
+            merge=False,
+            auto_sync=True,
+            doc_hash=new_hash,
+            last_checked_at=now_ts,
+            last_audit_summary=audit_summary,
+            last_error="",
+        )
+    warns = []
+    if preview["unverified_count"] > 0:
+        warns.append(
+            f"AI 文档更新已通过复检入库 {len(verified_models)} 个模型，另有 {preview['unverified_count']} 个未通过原文数字/单位核对已自动丢弃"
+        )
+    return {
+        "status": "updated",
+        "dry_run": bool(dry),
+        "doc_hash": new_hash,
+        "count": len(verified_models),
+        "unverified_count": preview["unverified_count"],
+        "audit_summary": audit_summary,
+        "models": verified_models,
+        "warnings": warns,
+    }

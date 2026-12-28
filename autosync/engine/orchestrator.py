@@ -4,7 +4,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 
-from ..adapters.doc_feed import load_feed_models
+from ..adapters.doc_feed import refresh_upstream_doc_feed
 from ..clients.http_base import RemoteError
 from ..clients.local_newapi import MENU, PRICES
 from ..clients.upstream_api import Upstream
@@ -472,7 +472,17 @@ def execute(
                             )
                         else:
                             source = f.result()
-                            feed_models = load_feed_models(folder, code)
+                            doc_sync = refresh_upstream_doc_feed(
+                                folder, db, vault, cfg, code, dry=dry, force=force
+                            )
+                            for w in doc_sync.get("warnings") or []:
+                                if w not in report["warnings"]:
+                                    report["warnings"].append(w)
+                            if doc_sync.get("status") != "skipped":
+                                report["doc_feed_sync"] = {
+                                    k: v for k, v in doc_sync.items() if k != "models"
+                                }
+                            feed_models = doc_sync.get("models") or {}
                             if feed_models:
                                 merged_doc = dict(feed_models)
                                 if source.doc:

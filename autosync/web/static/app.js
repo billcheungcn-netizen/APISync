@@ -836,8 +836,8 @@ function renderDashboard(d) {
   // Tab 2: 分组、渠道与模型改名表
   renderGroupsAndModels(up, curOv);
 
-  // Tab 3: 外部文档价目源
-  renderDocFeed(up);
+  // Tab 3: 外部文档价目源与 AI 抓取配置
+  renderDocFeed(up, d.doc_ai || null);
 
   // Tab 4: 对账、止损与快照回滚
   renderBillingTab(up, curOv);
@@ -877,6 +877,25 @@ function renderLastRunDetails(up) {
   const warnings = r.warnings || [];
   const protocolHints = r.protocol_hints || [];
   const vp = r.video_plugin || null;
+  const dfSync = r.doc_feed_sync || null;
+
+  if (dfSync && dfSync.status) {
+    const dfLabels = {
+      updated: dfSync.dry_run ? "AI 复检通过（演练未落盘）" : "AI 复检通过并已更新文档价",
+      unchanged: "文档内容未变化（0 AI 调用）",
+      protected: "复检保护拦截（已沿用上一版文档价）",
+      failed: "抓取/AI 异常（已沿用上一版文档价）",
+    };
+    const dfCls = dfSync.status === "failed" || dfSync.status === "protected" ? "warn" : "info";
+    const extra = [];
+    if (dfSync.count !== undefined) extra.push(`核准 ${dfSync.count} 个模型`);
+    if (dfSync.audit_summary) {
+      const a = dfSync.audit_summary;
+      extra.push(`1轮提取 ${a.round1_count ?? "-"} / 2轮复检 ${a.round2_count ?? "-"} / 修正 ${a.ai_fixed_count ?? 0}`);
+    }
+    if (dfSync.error) extra.push(dfSync.error);
+    sections.push(`<div class="mb-10"><strong>📄 外部文档 AI 巡检</strong><div class="alert-item ${dfCls}"><span><strong>${esc(dfLabels[dfSync.status] || dfSync.status)}</strong>${extra.length ? " · " + esc(extra.join(" | ")) : ""}</span></div></div>`);
+  }
 
   if (vp && vp.plugin_key) {
     const vpActMap = {
@@ -1908,15 +1927,52 @@ const DOC_BILLING_LABELS = {
   token_ratio: "Token倍率",
 };
 
-function renderDocFeed(up) {
+function renderDocFeed(up, docAi) {
   const wrap = $("docFeedTableWrap");
   const sub = $("docFeedMetaSub");
   const clearBtn = $("btnClearDocFeed");
+  const aiBadge = $("docAiStatusBadge");
+  const autoBadge = $("docAutoSyncBadge");
+  const autoBtn = $("btnToggleDocAutoSync");
+  const alertBox = $("docFeedAlertBox");
   if (!wrap || !sub || !clearBtn) return;
+
+  if (aiBadge) {
+    if (docAi && docAi.key_set) {
+      aiBadge.className = "badge b-ok";
+      aiBadge.textContent = `AI中转站: ${docAi.model} (${docAi.key_source === "env" ? "环境变量" : "已加密"})`;
+    } else if (docAi && docAi.key_mismatch) {
+      aiBadge.className = "badge b-err";
+      aiBadge.textContent = "AI中转站: 密文域名不匹配";
+    } else {
+      aiBadge.className = "badge b-muted";
+      aiBadge.textContent = "AI中转站: 未配置";
+    }
+  }
+
   const feed = up && up.doc_feed;
+  const autoOn = Boolean(feed && feed.auto_sync);
+  if (autoBadge) {
+    autoBadge.className = autoOn ? "badge b-ok" : "badge b-muted";
+    autoBadge.textContent = autoOn ? "定时AI跟进: 运行中" : "定时AI跟进: 关闭";
+  }
+  if (autoBtn) {
+    autoBtn.textContent = autoOn ? "⏸ 关闭定时AI跟进" : "🔁 开启定时AI跟进";
+  }
+  if (alertBox) {
+    if (feed && feed.last_error) {
+      alertBox.textContent = "最近一次 AI 文档巡检提示：" + feed.last_error;
+      alertBox.classList.remove("hidden");
+    } else {
+      alertBox.classList.add("hidden");
+    }
+  }
+
   if (!feed || !feed.exists || !(feed.items || []).length) {
-    clearBtn.classList.add("hidden");
-    sub.textContent = "尚未导入文档价（当前仅使用上游 /api/pricing）。如上游仅在网页文档或表格标价，可点击右侧导入并人工核对入库。";
+    clearBtn.classList.toggle("hidden", !(feed && feed.exists));
+    sub.textContent = autoOn && feed && feed.source_url
+      ? `已开启定时 AI 自动跟进（文档: ${feed.source_url}），将在下次巡检/同步时自动抓取并双重复检入库。`
+      : "尚未导入文档价（当前仅使用上游 /api/pricing）。可点击「导入/解析文档价」或配置 AI 中转站开启定时自动跟进。";
     wrap.innerHTML = `<div class="empty">当前上游未配置外部文档价目源</div>`;
     return;
   }
@@ -1924,10 +1980,11 @@ function renderDocFeed(up) {
   const metaParts = [
     `已生效 ${feed.count} 个模型`,
     feed.updated_at ? `更新于 ${fmtTime(feed.updated_at)}` : "",
+    feed.last_checked_at ? `上次巡检 ${fmtTime(feed.last_checked_at)}` : "",
     feed.price_scale && feed.price_scale !== 1 ? `换算系数 ×${fmtNum(feed.price_scale)}` : "",
     feed.source_url ? `来源: ${feed.source_url}` : "",
   ].filter(Boolean);
-  sub.textContent = metaParts.join(" · ") + "（同步时与 /api/pricing 双源取高防倒挂）";
+  sub.textContent = metaParts.join(" · ") + "（同步时与 /api/pricing 交叉互验：形态冲突/≥3× 价差自动拦截，正常差异取高防倒挂）";
   wrap.innerHTML = `
     <table>
       <thead>
@@ -1956,12 +2013,112 @@ function renderDocFeed(up) {
   `;
 }
 
+function openDocAiModal() {
+  const curAi = (dashboardData && dashboardData.doc_ai) || {};
+  openModal(
+    "配置 AI 文档抓取中转站（AES-256-GCM 加密）",
+    "💾 加密保存 AI 配置",
+    async () => {
+      const base = urlInp.value.trim();
+      const model = modelInp.value.trim();
+      const key = keyInp.value.trim();
+      if (!base) throw new Error("请填写 OpenAI 兼容中转站 HTTPS 地址");
+      if (!model) throw new Error("请填写模型名称");
+      await api("/api/doc-ai/save", {
+        method: "POST",
+        body: JSON.stringify({
+          revision: configRevision,
+          base_url: base,
+          model,
+          api_key: key,
+        }),
+      });
+      keyInp.value = "";
+      return "AI 中转站配置已加密保存（API Key 仅 AES-256-GCM 密文落库，绝不写入 config.json）。";
+    },
+    {
+      showRemove: Boolean(curAi.key_source === "vault"),
+      onRemove: async () => {
+        if (!confirm("确定清除已加密保存的 AI 中转站凭据吗？")) return;
+        await api("/api/doc-ai/clear", {
+          method: "POST",
+          body: JSON.stringify({ revision: configRevision }),
+        });
+        $("modalDialog").close();
+        toast("已清除加密保存的 AI 中转站凭据", "ok");
+        await fetchDashboard();
+      },
+    }
+  );
+  $("modalRemoveBtn").textContent = "清除已存凭据";
+  addModalNote("填写任意 OpenAI 兼容的公网 HTTPS 中转站（可直接填你自己的主站地址），推荐选用便宜且快的模型（如 gpt-4o-mini / deepseek-chat / gemini-2.5-flash）。文档未变动时定时巡检 0 调用。");
+  const urlInp = addModalField("AI 中转站地址（公网 HTTPS 域名，自动兼容末尾 /v1）", curAi.base_url || "", null, "url");
+  urlInp.placeholder = "https://api.example.com";
+  const modelInp = addModalField("调用模型名", curAi.model || "gpt-4o-mini");
+  modelInp.placeholder = "gpt-4o-mini";
+  const keyPlaceholder = curAi.key_set
+    ? `当前已配置 (${curAi.key_source === "env" ? "环境变量 DOC_AI_API_KEY" : "密库 " + (curAi.key_fingerprint || "")})，留空保持不变`
+    : "输入中转站 API Key（例如 sk-...）";
+  const keyInp = addModalField("中转站 API Key（AES-256-GCM 加密存库）", "", null, "password");
+  keyInp.placeholder = keyPlaceholder;
+  keyInp.required = !curAi.key_set;
+}
+
+async function toggleDocAutoSyncAction() {
+  const curOv = getSelectedUpstreamOverview();
+  const up = dashboardData && dashboardData.upstream;
+  const feed = up && up.doc_feed;
+  const curAi = (dashboardData && dashboardData.doc_ai) || {};
+  if (!curOv) {
+    toast("请先新增并选择一个上游", "warn");
+    return;
+  }
+  const curOn = Boolean(feed && feed.auto_sync);
+  if (curOn) {
+    if (!confirm(`确定关闭上游 ${curOv.code} 的「定时巡检 AI 自动跟进」吗？（已保存的文档价会保留）`)) return;
+    try {
+      await api("/api/doc-feed/auto-sync", {
+        method: "POST",
+        body: JSON.stringify({ revision: configRevision, code: curOv.code, auto_sync: false }),
+      });
+      toast("已关闭该上游定时 AI 文档跟进", "ok");
+      await fetchDashboard();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+    return;
+  }
+  if (!curAi.key_set) {
+    toast("请先点击「🤖 配置 AI 中转站」录入地址与 API Key", "warn");
+    openDocAiModal();
+    return;
+  }
+  if (!feed || !feed.source_url) {
+    toast("请先在「📥 导入/解析文档价」中填入公开文档 HTTPS 网址并勾选开启定时 AI 自动跟进", "warn");
+    openDocFeedModal();
+    return;
+  }
+  if (!confirm(`确定为上游 ${curOv.code} 开启「定时巡检 AI 自动跟进」吗？\n文档网址：${feed.source_url}\n文档内容不变时 0 AI 调用；内容变动时将自动执行「AI 提取 → AI 内部复检 → 原文数字/单位硬核对 → 与 /api/pricing 交叉互验」。`)) return;
+  try {
+    await api("/api/doc-feed/auto-sync", {
+      method: "POST",
+      body: JSON.stringify({ revision: configRevision, code: curOv.code, auto_sync: true }),
+    });
+    toast("已开启定时巡检 AI 自动跟进！", "ok");
+    await fetchDashboard();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
 function openDocFeedModal() {
   const curOv = getSelectedUpstreamOverview();
   if (!curOv) {
     toast("请先新增并选择一个上游", "warn");
     return;
   }
+  const curFeed = dashboardData && dashboardData.upstream && dashboardData.upstream.doc_feed;
+  const curAi = (dashboardData && dashboardData.doc_ai) || {};
   let previewData = null;
   const dlg = $("modalDialog");
   dlg.classList.add("doc-modal-wide");
@@ -1971,7 +2128,7 @@ function openDocFeedModal() {
     "✅ 确认入库勾选项目",
     async () => {
       if (!previewData || !(previewData.items || []).length) {
-        throw new Error("请先点击「🔍 解析并预览」查看提取结果后再入库");
+        throw new Error("请先点击「🔍 开始解析并预览」查看提取结果后再入库");
       }
       const checkedModels = {};
       const boxes = previewWrap.querySelectorAll("input[data-doc-pick]");
@@ -1986,31 +2143,78 @@ function openDocFeedModal() {
       if (!Object.keys(checkedModels).length) {
         throw new Error("请至少勾选 1 条通过核对的模型记录");
       }
+      const applyBody = {
+        revision: configRevision,
+        code: curOv.code,
+        models: checkedModels,
+        merge: mergeChk.checked,
+        source_mode: previewData.engine || "table",
+        source_url: previewData.source_url || "",
+        doc_hash: previewData.doc_hash || "",
+        audit_summary: previewData.audit_summary || null,
+        price_scale: Number(scaleInp.value) || 1.0,
+      };
+      if (srcTypeSel.value === "url") {
+        applyBody.auto_sync = autoSyncChk.checked;
+      }
       const res = await api("/api/doc-feed/apply", {
         method: "POST",
-        body: JSON.stringify({
-          revision: configRevision,
-          code: curOv.code,
-          models: checkedModels,
-          merge: mergeChk.checked,
-          source_mode: previewData.engine || "table",
-          source_url: previewData.source_url || "",
-          price_scale: Number(scaleInp.value) || 1.0,
-        }),
+        body: JSON.stringify(applyBody),
       });
-      return `已写入 ${res.count} 个文档价模型，建议到总览页执行一次「立即预览 (Dry-Run)」核对差异。`;
+      return `已写入 ${res.count} 个文档价模型${applyBody.auto_sync ? "（已开启定时巡检 AI 自动跟进）" : ""}，建议到总览页执行一次「立即预览 (Dry-Run)」核对差异。`;
     }
   );
   dlg.addEventListener("close", () => dlg.classList.remove("doc-modal-wide"), { once: true });
 
-  addModalNote("支持从上游网页/飞书/Excel 直接复制表格（TSV/CSV/Markdown/HTML/JSON）粘贴，或填写公开 HTTPS 文档网址；入库前强制预览核对，绝不盲目写入主站。");
+  addModalNote("支持「规则表格解析（免费）」与「AI 实时抓取 + 内部双重复检（第1轮提取 → 第2轮AI复检 → 第3轮原文数字与单位硬核对）」；同步时与上游 /api/pricing 交叉互验。");
 
-  const srcTypeSel = addModalField("导入来源", "text", [
-    ["text", "直接粘贴文档文本 / 表格 / CSV / Markdown / JSON（推荐，兼容登录页/飞书）"],
-    ["url", "抓取公开文档 HTTPS 网址（仅限公网 HTTPS，禁止内网与重定向）"],
+  const engineSel = addModalField("解析引擎", curAi.key_set ? "ai" : "table", [
+    ["table", "⚡ 通用表格规则解析（免费·无需 Key，适合规整表格/CSV/Markdown/HTML/JSON）"],
+    ["ai", "🤖 AI 实时抓取 + 内部双重复检（填中转站与 API Key，通吃任意排版并强制原文复检）"],
   ]);
 
-  const urlInp = addModalField("公开文档 HTTPS 网址", "", null, "url");
+  const aiBox = document.createElement("div");
+  aiBox.className = "doc-ai-box hidden";
+  const aiNote = document.createElement("div");
+  aiNote.className = "hint mb-8";
+  aiNote.textContent = curAi.key_set
+    ? `当前已加密配置中转站：${curAi.base_url} · 模型 ${curAi.model} (${curAi.key_fingerprint || curAi.key_source})，下方留空自动复用。`
+    : "首次使用请填入你的 OpenAI 兼容中转站地址、模型名与 API Key（勾选下方可 AES-256-GCM 加密保存供定时巡检复用）。";
+  const aiGrid = document.createElement("div");
+  aiGrid.className = "grid-3";
+  const mkInlineField = (label, type, val, ph) => {
+    const f = document.createElement("div");
+    f.className = "field";
+    const l = document.createElement("label");
+    l.textContent = label;
+    const inp = document.createElement("input");
+    inp.type = type;
+    inp.value = val;
+    inp.placeholder = ph;
+    f.append(l, inp);
+    return { wrap: f, inp };
+  };
+  const aiUrlF = mkInlineField("中转站 HTTPS 地址", "url", curAi.base_url || "", "https://api.example.com");
+  const aiModelF = mkInlineField("AI 模型名", "text", curAi.model || "gpt-4o-mini", "gpt-4o-mini");
+  const aiKeyF = mkInlineField("中转站 API Key", "password", "", curAi.key_set ? "已加密保存，留空复用" : "sk-...");
+  aiGrid.append(aiUrlF.wrap, aiModelF.wrap, aiKeyF.wrap);
+  const saveAiLbl = document.createElement("label");
+  saveAiLbl.className = "check-row mt-6";
+  const saveAiChk = document.createElement("input");
+  saveAiChk.type = "checkbox";
+  saveAiChk.checked = !curAi.key_set;
+  const saveAiSpan = document.createElement("span");
+  saveAiSpan.textContent = "AES-256-GCM 加密保存中转站地址、模型与 Key（供定时巡检全自动复用）";
+  saveAiLbl.append(saveAiChk, saveAiSpan);
+  aiBox.append(aiNote, aiGrid, saveAiLbl);
+  $("modalFields").appendChild(aiBox);
+
+  const srcTypeSel = addModalField("导入来源", (curFeed && curFeed.source_url) ? "url" : "text", [
+    ["text", "直接粘贴文档文本 / 表格 / CSV / Markdown / JSON（兼容登录页/飞书）"],
+    ["url", "抓取公开文档 HTTPS 网址（支持定时巡检 AI 自动跟进）"],
+  ]);
+
+  const urlInp = addModalField("公开文档 HTTPS 网址", (curFeed && curFeed.source_url) || "", null, "url");
   urlInp.placeholder = "https://docs.example.com/pricing";
   const urlFieldWrap = urlInp.parentElement;
 
@@ -2046,7 +2250,12 @@ function openDocFeedModal() {
   textFieldWrap.append(textHead, docTextarea);
   $("modalFields").appendChild(textFieldWrap);
 
-  const scaleInp = addModalField("价格换算系数 (price_scale，文档价 × 此系数 = 上游基准底价)", "1", null, "number");
+  const scaleInp = addModalField(
+    "价格换算系数 (price_scale，文档价 × 此系数 = 上游基准底价)",
+    String((curFeed && curFeed.price_scale) || 1),
+    null,
+    "number"
+  );
   scaleInp.step = "any";
   scaleInp.min = "0.000001";
   const scaleHint = document.createElement("div");
@@ -2068,7 +2277,15 @@ function openDocFeedModal() {
   const mergeSpan = document.createElement("span");
   mergeSpan.textContent = "合并到现有文档价（不勾选则替换全部）";
   mergeLbl.append(mergeChk, mergeSpan);
-  parseRow.append(parseBtn, mergeLbl);
+  const autoSyncLbl = document.createElement("label");
+  autoSyncLbl.className = "check-row";
+  const autoSyncChk = document.createElement("input");
+  autoSyncChk.type = "checkbox";
+  autoSyncChk.checked = Boolean(curFeed && curFeed.auto_sync);
+  const autoSyncSpan = document.createElement("span");
+  autoSyncSpan.textContent = "入库后开启定时巡检 AI 自动跟进";
+  autoSyncLbl.append(autoSyncChk, autoSyncSpan);
+  parseRow.append(parseBtn, mergeLbl, autoSyncLbl);
   $("modalFields").appendChild(parseRow);
 
   const previewSummary = document.createElement("div");
@@ -2077,14 +2294,18 @@ function openDocFeedModal() {
   previewWrap.className = "doc-preview-wrap hidden";
   $("modalFields").append(previewSummary, previewWrap);
 
-  function syncSrcVisibility() {
+  function syncVisibility() {
     const isUrl = srcTypeSel.value === "url";
+    const isAi = engineSel.value === "ai";
+    aiBox.classList.toggle("hidden", !isAi);
     urlFieldWrap.classList.toggle("hidden", !isUrl);
     textFieldWrap.classList.toggle("hidden", isUrl);
+    autoSyncLbl.classList.toggle("hidden", !isUrl);
     mergeChk.checked = !isUrl;
   }
-  srcTypeSel.addEventListener("change", syncSrcVisibility);
-  syncSrcVisibility();
+  srcTypeSel.addEventListener("change", syncVisibility);
+  engineSel.addEventListener("change", syncVisibility);
+  syncVisibility();
 
   parseBtn.addEventListener("click", async () => {
     $("modalError").textContent = "";
@@ -2093,31 +2314,48 @@ function openDocFeedModal() {
       $("modalError").textContent = "价格换算系数必须是正数";
       return;
     }
+    const isAi = engineSel.value === "ai";
     parseBtn.disabled = true;
-    parseBtn.textContent = "解析中...";
+    parseBtn.textContent = isAi ? "AI 提取与内部复检中..." : "解析中...";
     try {
+      const reqBody = {
+        code: curOv.code,
+        engine: engineSel.value,
+        source_type: srcTypeSel.value,
+        text: docTextarea.value,
+        url: urlInp.value.trim(),
+        price_scale: sc,
+      };
+      if (isAi) {
+        reqBody.ai_base_url = aiUrlF.inp.value.trim();
+        reqBody.ai_model = aiModelF.inp.value.trim();
+        reqBody.ai_api_key = aiKeyF.inp.value.trim();
+        reqBody.save_ai_settings = saveAiChk.checked;
+      }
       const res = await api("/api/doc-feed/preview", {
         method: "POST",
-        body: JSON.stringify({
-          code: curOv.code,
-          source_type: srcTypeSel.value,
-          text: docTextarea.value,
-          url: urlInp.value.trim(),
-          price_scale: sc,
-        }),
+        body: JSON.stringify(reqBody),
       });
       previewData = res;
+      if (isAi && saveAiChk.checked) {
+        await fetchDashboard();
+      }
       const items = res.items || [];
       previewSummary.classList.remove("hidden");
       if (!items.length) {
         previewSummary.className = "wizard-preview warn";
-        previewSummary.textContent = "未识别到有效的模型价格条目，请检查是否包含模型名与明确单位（如 /次、/秒、720p/1080p 或 JSON/表格格式）。";
+        previewSummary.textContent = "未识别到有效的模型价格条目，请检查原文是否包含模型名与明确价格。";
         previewWrap.classList.add("hidden");
         previewWrap.innerHTML = "";
         return;
       }
       previewSummary.className = "wizard-preview " + (res.unverified_count ? "warn" : "ok");
-      previewSummary.textContent = `解析完成（格式: ${res.engine}）· 共识别 ${items.length} 个模型，原文数字核对通过 ${res.verified_count} 个` +
+      let auditText = "";
+      if (res.audit_summary) {
+        const a = res.audit_summary;
+        auditText = ` · AI 1轮提取 ${a.round1_count} → 2轮复检 ${a.round2_count}（修正 ${a.ai_fixed_count} / 剔除 ${a.ai_dropped_count}）`;
+      }
+      previewSummary.textContent = `解析完成（引擎: ${res.engine}）${auditText} · 识别 ${items.length} 个模型，程序硬核对通过 ${res.verified_count} 个` +
         (res.unverified_count ? `，⚠️ 未通过核对 ${res.unverified_count} 个（默认未勾选）` : " ✅");
       previewWrap.classList.remove("hidden");
       previewWrap.innerHTML = `
@@ -2129,7 +2367,7 @@ function openDocFeedModal() {
               <th>模态</th>
               <th>文档原价</th>
               <th>入库底价</th>
-              <th>核对状态</th>
+              <th>复检状态</th>
             </tr>
           </thead>
           <tbody>
@@ -2141,7 +2379,7 @@ function openDocFeedModal() {
                 <td>${esc(it.raw_summary)}</td>
                 <td><strong>${esc(it.scaled_summary)}</strong></td>
                 <td>${it.verified
-                  ? `<span class="badge b-ok">原文已核对</span>`
+                  ? `<span class="badge b-ok">复检通过</span>`
                   : `<span class="badge b-err" title="${esc((it.issues || []).join("；"))}">⚠️ 待核对</span>`}</td>
               </tr>
             `).join("")}
@@ -2478,6 +2716,10 @@ document.addEventListener("click", async (e) => {
     } catch (err) {
       toast(err.message, "err");
     }
+  } else if (act === "open-doc-ai") {
+    openDocAiModal();
+  } else if (act === "toggle-doc-auto-sync") {
+    await toggleDocAutoSyncAction();
   } else if (act === "open-doc-feed") {
     openDocFeedModal();
   } else if (act === "clear-doc-feed") {

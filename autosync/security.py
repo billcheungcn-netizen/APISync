@@ -78,3 +78,43 @@ class Vault:
             ).decode()
         except (InvalidTag, ValueError):
             raise ValueError("凭据身份不匹配，请重新录入") from None
+
+    def put_named(self, secret_key, aad_obj, value):
+        if not isinstance(secret_key, str) or not re.fullmatch(
+            r"[a-z0-9:_-]{3,80}", secret_key
+        ):
+            raise ValueError("凭据键名无效")
+        if (
+            not isinstance(value, str)
+            or not re.fullmatch(r"[!-~]{8,1024}", value)
+            or "*" in value
+        ):
+            raise ValueError("凭据格式无效")
+        aad = json.dumps(aad_obj, separators=(",", ":"))
+        nonce = os.urandom(12)
+        cipher = self.aes.encrypt(nonce, value.encode(), aad.encode())
+        fp = "****" + value[-3:]
+        self.db.execute(
+            "INSERT OR REPLACE INTO secrets_vault VALUES(?,?,?,?,?,unixepoch())",
+            (secret_key, encode(nonce), encode(cipher), aad, fp),
+        )
+        return fp
+
+    def get_named(self, secret_key, aad_obj):
+        row = self.db.execute(
+            "SELECT nonce_b64,ciphertext_b64,fingerprint FROM secrets_vault WHERE secret_key=?",
+            (secret_key,),
+        ).fetchone()
+        if not row:
+            return None, ""
+        aad = json.dumps(aad_obj, separators=(",", ":"))
+        try:
+            val = self.aes.decrypt(
+                decode(row[0]), decode(row[1]), aad.encode()
+            ).decode()
+            return val, str(row[2] or "")
+        except (InvalidTag, ValueError):
+            raise ValueError("已保存凭据与当前中转站地址不匹配，请重新录入 API Key") from None
+
+    def delete_named(self, secret_key):
+        self.db.execute("DELETE FROM secrets_vault WHERE secret_key=?", (secret_key,))

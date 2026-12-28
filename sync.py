@@ -82,6 +82,10 @@ def main():
     p.add_argument("--doc-file", help="配合 --import-doc 使用：本地文档/表格/CSV/JSON 文件路径")
     p.add_argument("--doc-url", help="配合 --import-doc 使用：公开文档 HTTPS 网址")
     p.add_argument("--price-scale", type=float, default=1.0, help="配合 --import-doc 使用：文档价换算系数（默认 1.0）")
+    p.add_argument("--use-ai", action="store_true", help="配合 --import-doc 使用：调用 AI 提取并内部复检（凭据读密库或 DOC_AI_API_KEY）")
+    p.add_argument("--ai-url", default="", help="配合 --use-ai 使用：覆盖 AI 中转站 HTTPS 根地址")
+    p.add_argument("--ai-model", default="", help="配合 --use-ai 使用：覆盖 AI 模型名")
+    p.add_argument("--auto-sync", action="store_true", help="配合 --import-doc --apply --doc-url 使用：开启定时巡检 AI 自动跟进")
     p.add_argument("--apply", action="store_true", help="配合 --import-doc 使用：确认写入 data/feeds/<code>.json（默认仅预览）")
     p.add_argument("--merge", action="store_true", help="配合 --import-doc --apply 使用：合并到现有文档价而非覆盖")
     a = p.add_mutually_exclusive_group(required=True)
@@ -118,9 +122,28 @@ def main():
                     plain, html_tables = doc_feed.extract_html_content(raw_text)
                     if plain:
                         raw_text = plain
-            preview = doc_feed.parse_deterministic(
-                raw_text, html_tables=html_tables, price_scale=args.price_scale
-            )
+            if args.use_ai:
+                with closing(connect(cfg_path.parent)) as db:
+                    vault = Vault(db, args.key_file)
+                    ai_base, ai_model, ai_key = doc_feed.resolve_doc_ai_credentials(
+                        db,
+                        vault,
+                        cfg,
+                        override_base_url=args.ai_url,
+                        override_model=args.ai_model,
+                    )
+                preview = doc_feed.parse_with_ai_and_audit(
+                    raw_text,
+                    base_url=ai_base,
+                    api_key=ai_key,
+                    model=ai_model,
+                    html_tables=html_tables,
+                    price_scale=args.price_scale,
+                )
+            else:
+                preview = doc_feed.parse_deterministic(
+                    raw_text, html_tables=html_tables, price_scale=args.price_scale
+                )
             if args.apply:
                 verified_models = {
                     it["model"]: it["entry"]
@@ -138,6 +161,10 @@ def main():
                         source_url=source_url,
                         price_scale=args.price_scale,
                         merge=args.merge,
+                        auto_sync=True if (args.auto_sync and source_url) else None,
+                        doc_hash=preview.get("doc_hash"),
+                        last_audit_summary=preview.get("audit_summary"),
+                        last_error="",
                     )
                 preview["applied"] = True
                 preview["saved_count"] = len(saved["models"])

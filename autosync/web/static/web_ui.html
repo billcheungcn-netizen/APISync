@@ -374,14 +374,21 @@
       <div class="card">
         <div class="card-head">
           <div>
-            <h3 class="card-title">📄 外部文档价目源 (data/feeds)</h3>
-            <p class="card-sub" id="docFeedMetaSub">支持粘贴表格/CSV/Markdown/JSON 或填写公开文档 HTTPS 网址，解析预览并人工确认后入库；同步时与上游实时接口双源取高防倒挂</p>
+            <h3 class="card-title">
+              📄 外部文档价目源 (data/feeds)
+              <span class="badge b-muted" id="docAiStatusBadge">AI中转站: 未配置</span>
+              <span class="badge b-muted" id="docAutoSyncBadge">定时AI跟进: 关闭</span>
+            </h3>
+            <p class="card-sub" id="docFeedMetaSub">支持表格规则解析或 AI 实时抓取（提取→AI内部复检→原文数字/单位硬核对）；同步时与 /api/pricing 交叉互验（形态冲突或 ≥3× 价差自动拦截，正常差异取高防倒挂）</p>
           </div>
           <div class="btn-row">
+            <button class="btn btn-ghost btn-sm" type="button" data-action="open-doc-ai">🤖 配置 AI 中转站</button>
+            <button class="btn btn-ghost btn-sm" type="button" id="btnToggleDocAutoSync" data-action="toggle-doc-auto-sync">🔁 开启定时AI跟进</button>
             <button class="btn btn-primary btn-sm" type="button" data-action="open-doc-feed">📥 导入/解析文档价</button>
             <button class="btn btn-ghost btn-sm hidden" type="button" id="btnClearDocFeed" data-action="clear-doc-feed">🗑️ 清空文档价</button>
           </div>
         </div>
+        <div id="docFeedAlertBox" class="alert-item warn hidden mb-10"></div>
         <div class="overflow-x" id="docFeedTableWrap"></div>
       </div>
 

@@ -1209,6 +1209,11 @@ def get_doc_feed_view(folder, code):
             "source_mode": "",
             "source_url": "",
             "price_scale": 1.0,
+            "auto_sync": False,
+            "doc_hash": "",
+            "last_checked_at": None,
+            "last_audit_summary": None,
+            "last_error": "",
             "count": 0,
             "items": [],
         }
@@ -1229,12 +1234,113 @@ def get_doc_feed_view(folder, code):
         "source_mode": meta["source_mode"],
         "source_url": meta["source_url"],
         "price_scale": meta["price_scale"],
+        "auto_sync": meta["auto_sync"],
+        "doc_hash": meta["doc_hash"],
+        "last_checked_at": meta["last_checked_at"] or None,
+        "last_audit_summary": meta["last_audit_summary"],
+        "last_error": meta["last_error"],
         "count": len(items),
         "items": items,
     }
 
 
-def preview_doc_feed(path, data):
+def save_doc_ai_settings(path, keyfile, data):
+    path = Path(path).resolve()
+    check(isinstance(data, dict), "请求格式无效。")
+    with write_lock(path.parent):
+        cfg = load(path)
+        check(
+            data.get("revision") == revision(cfg),
+            "配置已被其他窗口修改，请刷新后再试。",
+        )
+        base_url = str(data.get("base_url") or "").strip()
+        model = str(data.get("model") or "").strip()
+        api_key = str(data.get("api_key") or "").strip()
+        with closing(connect(path.parent)) as db:
+            v = Vault(db, keyfile)
+            try:
+                doc_feed.save_doc_ai_config(
+                    db, v, base_url=base_url, model=model, api_key=api_key
+                )
+            except ValueError as exc:
+                raise Notice(str(exc)) from None
+            status = doc_feed.get_doc_ai_status(db, v, cfg)
+        log.info(
+            "已保存 AI 文档抓取中转站配置（地址=%s，模型=%s，凭据来源=%s）",
+            status["base_url"],
+            status["model"],
+            status["key_source"],
+        )
+        return {"saved": True, "doc_ai": status}
+
+
+def clear_doc_ai_settings(path, keyfile, data):
+    path = Path(path).resolve()
+    check(isinstance(data, dict), "请求格式无效。")
+    with write_lock(path.parent):
+        cfg = load(path)
+        check(
+            data.get("revision") == revision(cfg),
+            "配置已被其他窗口修改，请刷新后再试。",
+        )
+        with closing(connect(path.parent)) as db:
+            v = Vault(db, keyfile)
+            doc_feed.clear_doc_ai_config(db, v)
+            status = doc_feed.get_doc_ai_status(db, v, cfg)
+        log.info("已清除总控台加密保存的 AI 文档抓取凭据")
+        return {"cleared": True, "doc_ai": status}
+
+
+def toggle_doc_feed_auto_sync(path, keyfile, data):
+    path = Path(path).resolve()
+    check(isinstance(data, dict), "请求格式无效。")
+    with write_lock(path.parent):
+        cfg = load(path)
+        check(
+            data.get("revision") == revision(cfg),
+            "配置已被其他窗口修改，请刷新后再试。",
+        )
+        code = str(data.get("code") or "").strip()
+        u = next((x for x in cfg["upstreams"] if x["code"] == code), None)
+        check(u is not None, "上游不存在。")
+        enabled = _req_bool(data.get("auto_sync"), "定时 AI 自动跟进开关")
+        source_url = data.get("source_url")
+        if source_url is not None:
+            source_url = str(source_url).strip()
+        price_scale = (
+            _req_num(data["price_scale"], "价格换算系数", 0.0, 10000.0)
+            if "price_scale" in data and data["price_scale"] is not None
+            else None
+        )
+        if enabled:
+            with closing(connect(path.parent)) as db:
+                v = Vault(db, keyfile)
+                try:
+                    doc_feed.resolve_doc_ai_credentials(db, v, cfg)
+                except ValueError as exc:
+                    raise Notice(str(exc)) from None
+        try:
+            doc_feed.set_feed_auto_sync(
+                path.parent,
+                code,
+                auto_sync=enabled,
+                source_url=source_url,
+                price_scale=price_scale,
+            )
+        except ValueError as exc:
+            raise Notice(str(exc)) from None
+        log.info(
+            "[%s] 外部文档定时 AI 自动跟进已%s",
+            code,
+            "开启" if enabled else "关闭",
+        )
+        return {
+            "saved": True,
+            "doc_feed": get_doc_feed_view(path.parent, code),
+        }
+
+
+def preview_doc_feed(path, data, keyfile="/run/secrets/vault.key", ai_caller=None):
     path = Path(path).resolve()
     check(isinstance(data, dict), "请求格式无效。")
     cfg = load(path)
@@ -1244,6 +1350,8 @@ def preview_doc_feed(path, data):
 
     source_type = str(data.get("source_type") or "text").strip().lower()
     check(source_type in ("text", "url"), "仅支持 text（粘贴文本/表格）或 url（公开文档网址）。")
+    engine = str(data.get("engine") or "table").strip().lower()
+    check(engine in ("table", "ai"), "解析引擎仅支持 table 或 ai。")
     price_scale = _req_num(
         data.get("price_scale", 1.0), "价格换算系数", 0.0, 10000.0
     )
@@ -1267,16 +1375,56 @@ def preview_doc_feed(path, data):
             if plain:
                 raw_text = plain
 
-    res = doc_feed.parse_deterministic(
-        raw_text, html_tables=html_tables, price_scale=price_scale
-    )
+    if engine == "ai":
+        ai_url_in = str(data.get("ai_base_url") or "").strip()
+        ai_model_in = str(data.get("ai_model") or "").strip()
+        ai_key_in = str(data.get("ai_api_key") or "").strip()
+        save_ai = bool(data.get("save_ai_settings", False))
+        with closing(connect(path.parent)) as db:
+            v = Vault(db, keyfile)
+            try:
+                if save_ai and (ai_url_in or ai_model_in or ai_key_in):
+                    cur_st = doc_feed.get_doc_ai_status(db, v, cfg)
+                    doc_feed.save_doc_ai_config(
+                        db,
+                        v,
+                        base_url=ai_url_in or cur_st["base_url"],
+                        model=ai_model_in or cur_st["model"],
+                        api_key=ai_key_in,
+                    )
+                ai_base, ai_model, ai_key = doc_feed.resolve_doc_ai_credentials(
+                    db,
+                    v,
+                    cfg,
+                    override_base_url=ai_url_in,
+                    override_model=ai_model_in,
+                    override_api_key=ai_key_in,
+                )
+            except ValueError as exc:
+                raise Notice(str(exc)) from None
+        try:
+            res = doc_feed.parse_with_ai_and_audit(
+                raw_text,
+                base_url=ai_base,
+                api_key=ai_key,
+                model=ai_model,
+                html_tables=html_tables,
+                price_scale=price_scale,
+                caller=ai_caller,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise Notice(f"AI 提取与内部复检失败：{exc}") from None
+    else:
+        res = doc_feed.parse_deterministic(
+            raw_text, html_tables=html_tables, price_scale=price_scale
+        )
     res["code"] = code
     res["source_type"] = source_type
     res["source_url"] = source_url
     return res
 
 
-def apply_doc_feed(path, data):
+def apply_doc_feed(path, data, keyfile="/run/secrets/vault.key"):
     path = Path(path).resolve()
     check(isinstance(data, dict), "请求格式无效。")
     with write_lock(path.parent):
@@ -1293,6 +1441,23 @@ def apply_doc_feed(path, data):
         merge = bool(data.get("merge", True))
         source_mode = str(data.get("source_mode") or "table").strip()[:32]
         source_url = str(data.get("source_url") or "").strip()[:512]
+        auto_sync = data.get("auto_sync")
+        if auto_sync is not None:
+            auto_sync = _req_bool(auto_sync, "定时 AI 自动跟进开关")
+            if auto_sync:
+                check(bool(source_url), "开启定时 AI 自动跟进必须基于公开文档 HTTPS 网址。")
+                with closing(connect(path.parent)) as db:
+                    v = Vault(db, keyfile)
+                    try:
+                        doc_feed.resolve_doc_ai_credentials(db, v, cfg)
+                    except ValueError as exc:
+                        raise Notice(str(exc)) from None
+        doc_hash = str(data.get("doc_hash") or "").strip()[:128] or None
+        audit_summary = (
+            data.get("audit_summary")
+            if isinstance(data.get("audit_summary"), dict)
+            else None
+        )
         price_scale = _req_num(
             data.get("price_scale", 1.0), "价格换算系数", 0.0, 10000.0
         )
@@ -1305,14 +1470,19 @@ def apply_doc_feed(path, data):
                 source_url=source_url,
                 price_scale=price_scale,
                 merge=merge,
+                auto_sync=auto_sync,
+                doc_hash=doc_hash,
+                last_audit_summary=audit_summary,
+                last_error="",
             )
         except ValueError as exc:
             raise Notice(str(exc)) from None
         log.info(
-            "[%s] 已通过总控台写入外部文档价目源（%s，共 %d 个模型）",
+            "[%s] 已通过总控台写入外部文档价目源（%s，共 %d 个模型，定时AI自动跟进=%s）",
             code,
             "合并" if merge else "覆盖",
             len(saved["models"]),
+            "开启" if saved["auto_sync"] else "关闭",
         )
         return {
             "saved": True,
@@ -1458,6 +1628,7 @@ def full_dashboard(path, keyfile, service_state, selected_code=None):
         v = Vault(db, keyfile)
         panel = build_upstream_panel(db, v, u, folder=folder) if u else None
         hist = global_history(db, limit=30)
+        doc_ai = doc_feed.get_doc_ai_status(db, v, cfg)
 
     lr = panel["latest_run"] if panel else None
     changes = (lr or {}).get("changes") or []
@@ -1492,4 +1663,5 @@ def full_dashboard(path, keyfile, service_state, selected_code=None):
         "history": hist,
         "logs": LOG_BUFFER.get_logs(250),
         "token_info": get_token_info(),
+        "doc_ai": doc_ai,
     }

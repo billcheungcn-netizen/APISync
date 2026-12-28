@@ -1082,6 +1082,14 @@ dialog.doc-modal-wide {
   flex-wrap: wrap;
 }
 
+.doc-ai-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+
 /* 手机端响应式适配 */
 @media (max-width: 720px) {
   .topbar {

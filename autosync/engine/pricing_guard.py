@@ -400,6 +400,19 @@ def exceeds_circuit_breaker(
     return False
 
 
+# 文档价与上游实时 /api/pricing 交叉互验的最大允许价差倍数（>= 此倍数直接单模型拦截并告警）
+DOC_API_MAX_DIFF_RATIO = Decimal("3")
+
+
+def _doc_api_ratio_exceeded(
+    a: Any, b: Any, max_ratio: Decimal = DOC_API_MAX_DIFF_RATIO
+) -> bool:
+    da, db = to_decimal(a), to_decimal(b)
+    if da <= 0 or db <= 0:
+        return True
+    return da >= db * max_ratio or db >= da * max_ratio
+
+
 def below_min_floor(vals: list[Any], floor: float) -> bool:
     if not is_valid_positive_number(floor):
         return False
@@ -746,27 +759,70 @@ def resolve_model_mirror_base(
             price = api_video.get("price")
             if doc_video is not None:
                 doc_billing = doc_video["billing"]
-                if doc_billing == billing:
-                    if billing == "per_second_res":
-                        for r_k, r_v in (doc_video.get("tiers") or {}).items():
-                            if r_k in tiers and is_valid_positive_number(r_v):
-                                if float(r_v) > tiers[r_k] + 1e-12:
-                                    warns.append(
-                                        f"{model_name}[{r_k}]: 文档底价 {fmt_num(r_v)} 高于实时接口 {fmt_num(tiers[r_k])}，按高价防倒挂"
-                                    )
-                                    tiers[r_k] = float(r_v)
-                    elif billing in ("per_second", "per_request") and is_valid_positive_number(
-                        doc_video.get("price")
-                    ):
-                        if float(doc_video["price"]) > float(price) + 1e-12:
-                            warns.append(
-                                f"{model_name}: 文档底价 {fmt_num(doc_video['price'])} 高于实时接口 {fmt_num(price)}，按高价防倒挂"
-                            )
-                            price = float(doc_video["price"])
-                else:
-                    warns.append(
-                        f"{model_name}: 实时接口计费形态({billing})与文档({doc_billing})不一致，已以实时接口为准"
-                    )
+                if doc_billing != billing:
+                    return {
+                        "ok": False,
+                        "status": "conflict",
+                        "kind": None,
+                        "payload": None,
+                        "base_nums": [],
+                        "expr": "",
+                        "multiplies_gr": tiered_expr_multiplies_group_ratio,
+                        "changed": False,
+                        "reason": (
+                            f"{model_name}: 文档计费形态({doc_billing})与上游实时接口({billing})不一致，"
+                            "已单模型拦截防错价"
+                        ),
+                        "warnings": warns,
+                    }
+                if billing == "per_second_res":
+                    for r_k, r_v in (doc_video.get("tiers") or {}).items():
+                        if r_k in tiers and is_valid_positive_number(r_v):
+                            if _doc_api_ratio_exceeded(tiers[r_k], r_v):
+                                return {
+                                    "ok": False,
+                                    "status": "conflict",
+                                    "kind": None,
+                                    "payload": None,
+                                    "base_nums": [],
+                                    "expr": "",
+                                    "multiplies_gr": tiered_expr_multiplies_group_ratio,
+                                    "changed": False,
+                                    "reason": (
+                                        f"{model_name}[{r_k}]: 文档底价({fmt_num(r_v)})与上游实时接口({fmt_num(tiers[r_k])})"
+                                        f"价差达到 {DOC_API_MAX_DIFF_RATIO} 倍以上，已拦截核查（请确认换算系数或口径）"
+                                    ),
+                                    "warnings": warns,
+                                }
+                            if float(r_v) > tiers[r_k] + 1e-12:
+                                warns.append(
+                                    f"{model_name}[{r_k}]: 文档底价 {fmt_num(r_v)} 高于实时接口 {fmt_num(tiers[r_k])}，按高价防倒挂"
+                                )
+                                tiers[r_k] = float(r_v)
+                elif billing in ("per_second", "per_request") and is_valid_positive_number(
+                    doc_video.get("price")
+                ):
+                    if _doc_api_ratio_exceeded(price, doc_video["price"]):
+                        return {
+                            "ok": False,
+                            "status": "conflict",
+                            "kind": None,
+                            "payload": None,
+                            "base_nums": [],
+                            "expr": "",
+                            "multiplies_gr": tiered_expr_multiplies_group_ratio,
+                            "changed": False,
+                            "reason": (
+                                f"{model_name}: 文档底价({fmt_num(doc_video['price'])})与上游实时接口({fmt_num(price)})"
+                                f"价差达到 {DOC_API_MAX_DIFF_RATIO} 倍以上，已拦截核查（请确认换算系数或口径）"
+                            ),
+                            "warnings": warns,
+                        }
+                    if float(doc_video["price"]) > float(price) + 1e-12:
+                        warns.append(
+                            f"{model_name}: 文档底价 {fmt_num(doc_video['price'])} 高于实时接口 {fmt_num(price)}，按高价防倒挂"
+                        )
+                        price = float(doc_video["price"])
         else:
             billing = doc_video["billing"]
             tiers = dict(doc_video.get("tiers") or {})
@@ -879,7 +935,41 @@ def resolve_model_mirror_base(
                 )
                 else None
             )
+        if (
+            doc_item
+            and doc_item.get("category") == "audio"
+            and doc_item.get("billing")
+            and doc_item.get("billing") != "per_request"
+        ):
+            return {
+                "ok": False,
+                "status": "conflict",
+                "kind": None,
+                "payload": None,
+                "base_nums": [],
+                "expr": "",
+                "multiplies_gr": tiered_expr_multiplies_group_ratio,
+                "changed": False,
+                "reason": f"{model_name}: 文档计费形态({doc_item.get('billing')})与按次音频口径不一致，已单模型拦截",
+                "warnings": warns,
+            }
         if api_base_price is not None and doc_audio_price is not None:
+            if _doc_api_ratio_exceeded(api_base_price, doc_audio_price):
+                return {
+                    "ok": False,
+                    "status": "conflict",
+                    "kind": None,
+                    "payload": None,
+                    "base_nums": [],
+                    "expr": "",
+                    "multiplies_gr": tiered_expr_multiplies_group_ratio,
+                    "changed": False,
+                    "reason": (
+                        f"{model_name}: 文档底价({fmt_num(doc_audio_price)})与上游实时接口({fmt_num(api_base_price)})"
+                        f"价差达到 {DOC_API_MAX_DIFF_RATIO} 倍以上，已拦截核查（请确认换算系数或口径）"
+                    ),
+                    "warnings": warns,
+                }
             if doc_audio_price > float(api_base_price) + 1e-12:
                 warns.append(
                     f"{model_name}: 文档底价 {fmt_num(doc_audio_price)} 高于实时接口 {fmt_num(api_base_price)}，按高价防倒挂"
@@ -1054,7 +1144,41 @@ def resolve_model_mirror_base(
             )
             else None
         )
+        if (
+            doc_item
+            and doc_item.get("category") == "image"
+            and doc_item.get("billing")
+            and doc_item.get("billing") != "per_request"
+        ):
+            return {
+                "ok": False,
+                "status": "conflict",
+                "kind": None,
+                "payload": None,
+                "base_nums": [],
+                "expr": "",
+                "multiplies_gr": True,
+                "changed": False,
+                "reason": f"{model_name}: 文档计费形态({doc_item.get('billing')})与按次生图口径不一致，已单模型拦截",
+                "warnings": warns,
+            }
         if raw_img_price is not None and doc_img_price is not None:
+            if _doc_api_ratio_exceeded(raw_img_price, doc_img_price):
+                return {
+                    "ok": False,
+                    "status": "conflict",
+                    "kind": None,
+                    "payload": None,
+                    "base_nums": [],
+                    "expr": "",
+                    "multiplies_gr": True,
+                    "changed": False,
+                    "reason": (
+                        f"{model_name}: 文档底价({fmt_num(doc_img_price)})与上游实时接口({fmt_num(raw_img_price)})"
+                        f"价差达到 {DOC_API_MAX_DIFF_RATIO} 倍以上，已拦截核查（请确认换算系数或口径）"
+                    ),
+                    "warnings": warns,
+                }
             if doc_img_price > raw_img_price + 1e-12:
                 warns.append(
                     f"{model_name}: 文档底价 {fmt_num(doc_img_price)} 高于实时接口 {fmt_num(raw_img_price)}，按高价防倒挂"
@@ -1226,6 +1350,24 @@ def resolve_model_mirror_base(
                 base_cr = float(api_item["completion_ratio"])
                 if doc_text_ratio is not None:
                     doc_mr, doc_cr = doc_text_ratio
+                    if _doc_api_ratio_exceeded(base_mr, doc_mr) or _doc_api_ratio_exceeded(
+                        to_decimal(base_mr) * to_decimal(base_cr),
+                        to_decimal(doc_mr) * to_decimal(doc_cr),
+                    ):
+                        return {
+                            "ok": False,
+                            "status": "conflict",
+                            "kind": None,
+                            "payload": None,
+                            "base_nums": [],
+                            "expr": "",
+                            "multiplies_gr": True,
+                            "changed": False,
+                            "reason": (
+                                f"{model_name}: 文档文本倍率与上游实时接口价差达到 {DOC_API_MAX_DIFF_RATIO} 倍以上，已拦截核查"
+                            ),
+                            "warnings": warns,
+                        }
                     if doc_mr > base_mr + 1e-12:
                         warns.append(
                             f"{model_name}: 文档输入倍率 {fmt_num(doc_mr)} 高于实时接口 {fmt_num(base_mr)}，按高价防倒挂"

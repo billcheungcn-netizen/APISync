@@ -21,6 +21,7 @@ from .admin import (
     Notice,
     apply_doc_feed,
     change,
+    clear_doc_ai_settings,
     delete_doc_feed,
     discover,
     full_dashboard,
@@ -32,8 +33,10 @@ from .admin import (
     resolve_blocked_model,
     revision,
     rollback_snapshot,
+    save_doc_ai_settings,
     save_full_config,
     test_webhook,
+    toggle_doc_feed_auto_sync,
 )
 from .auth import SECURITY_HEADERS
 
@@ -490,11 +493,23 @@ def make_handler(
                         service.notify_config_changed()
                     return self.send(res)
 
+                if req_path == "/api/doc-ai/save":
+                    return self.send(save_doc_ai_settings(path, keyfile, data))
+
+                if req_path == "/api/doc-ai/clear":
+                    return self.send(clear_doc_ai_settings(path, keyfile, data))
+
                 if req_path == "/api/doc-feed/preview":
-                    return self.send(preview_doc_feed(path, data))
+                    return self.send(preview_doc_feed(path, data, keyfile=keyfile))
 
                 if req_path == "/api/doc-feed/apply":
-                    res = apply_doc_feed(path, data)
+                    res = apply_doc_feed(path, data, keyfile=keyfile)
+                    if service is not None:
+                        service.notify_config_changed()
+                    return self.send(res)
+
+                if req_path == "/api/doc-feed/auto-sync":
+                    res = toggle_doc_feed_auto_sync(path, keyfile, data)
                     if service is not None:
                         service.notify_config_changed()
                     return self.send(res)
