@@ -146,8 +146,8 @@ class DocFeedUnitTests(unittest.TestCase):
         self.assertEqual(by_m["seedance-2.0-pro"]["entry"]["price"], 0.234)
         self.assertEqual(by_m["seedance-2.0-fast-slow"]["billing"], "per_second")
         self.assertEqual(by_m["seedance-2.0-fast-slow"]["entry"]["price"], 0.156)
-        self.assertEqual(by_m["seedance-2.5-slow"]["billing"], "per_second_res")
-        self.assertEqual(by_m["seedance-2.5-slow"]["entry"]["tiers"], {"480p": 0.26, "720p": 0.364})
+        self.assertEqual(by_m["seedance-2.5-slow"]["billing"], "per_second")
+        self.assertEqual(by_m["seedance-2.5-slow"]["entry"]["price"], 0.364)
         self.assertEqual(by_m["seedance-2.5-slow-480p"]["billing"], "per_second")
         self.assertEqual(by_m["seedance-2.5-slow-480p"]["entry"]["price"], 0.26)
 
@@ -277,16 +277,44 @@ class DocFeedIntegrationTests(Case):
         cfg_path = self.path / "config.json"
         cfg_path.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2), encoding="utf-8")
         rev = admin.revision(self.cfg)
+        fake_pricing = {
+            "group_ratio": {"media": 1.0},
+            "models": {
+                "suno-v6-mini": {"enable_groups": ["media"]},
+                "lyria-4": {"enable_groups": ["media"]},
+            },
+        }
+        # Unreachable upstream without saved keys must block blind doc parsing (Option A)
+        with self.assertRaises(admin.Notice):
+            admin.preview_doc_feed(
+                cfg_path,
+                {
+                    "code": "s1",
+                    "source_type": "text",
+                    "text": "模型\t单价\nsuno-v6-mini\t0.5元/次",
+                    "price_scale": 1.0,
+                },
+                keyfile=self.key,
+                pricing_fetcher=lambda _u: (_ for _ in ()).throw(OSError("offline")),
+            )
+
         preview = admin.preview_doc_feed(
             cfg_path,
             {
                 "code": "s1",
                 "source_type": "text",
-                "text": "模型\t单价\nsuno-v6-mini\t0.5元/次\nlyria-4\t0.2元/次",
+                "text": "模型\t单价\nsuno-v6-mini\t0.5元/次\nlyria-4\t0.2元/次\nunlisted-model\t0.9元/次",
                 "price_scale": 1.0,
             },
+            keyfile=self.key,
+            pricing_fetcher=lambda _u: fake_pricing,
         )
+        self.assertEqual(preview["scope_mode"], "pricing_all_groups")
+        self.assertEqual(preview["scope_groups"], ["media"])
         self.assertEqual(preview["verified_count"], 2)
+        self.assertEqual(preview["ignored_unlisted_count"], 1)
+        self.assertTrue(preview["scope_notice"])
+        self.assertEqual(preview["items"][0]["groups"], ["media"])
         # Preview must not write to disk
         self.assertEqual(doc_feed.load_feed_models(self.path, "s1"), {})
 
@@ -305,6 +333,7 @@ class DocFeedIntegrationTests(Case):
         self.assertTrue(applied["saved"])
         self.assertEqual(applied["count"], 2)
         self.assertEqual(applied["doc_feed"]["count"], 2)
+        self.assertEqual(applied["doc_feed"]["items"][0]["groups"], ["media"])
 
         # Delete single model
         d1 = admin.delete_doc_feed(
@@ -313,7 +342,7 @@ class DocFeedIntegrationTests(Case):
         self.assertTrue(d1["deleted"])
         self.assertEqual(d1["remaining"], 1)
 
-        # CLI --import-doc preview & apply --merge
+        # CLI --import-doc preview & apply --merge (offline debug flag)
         doc_file = self.path / "sample_doc.md"
         doc_file.write_text("| 模型 | 价格 |\n|---|---|\n| lyria-3.5 | 0.1元/次 |\n", encoding="utf-8")
         repo_root = Path(__file__).resolve().parents[1]
@@ -328,6 +357,7 @@ class DocFeedIntegrationTests(Case):
                 "--import-doc",
                 "--doc-file",
                 str(doc_file),
+                "--allow-unscoped",
                 "--apply",
                 "--merge",
             ],
@@ -361,6 +391,8 @@ class DocFeedIntegrationTests(Case):
         self.assertIn("/api/doc-feed/preview", js)
         self.assertIn("/api/doc-feed/apply", js)
         self.assertIn("/api/doc-feed/auto-sync", js)
+        self.assertIn("doc-issue-hint", js)
+        self.assertIn("doc-group-chips", js)
 
     def test_doc_ai_vault_aad_binding_and_double_audit_hallucination_guards(self):
         cfg_path = self.path / "config.json"
@@ -441,6 +473,14 @@ class DocFeedIntegrationTests(Case):
                 "fixed_count": 1,
             }
 
+        fake_scope_pricing = {
+            "group_ratio": {"media": 1.0},
+            "models": {
+                "suno-v6-mini": {"enable_groups": ["media"]},
+                "lyria-4": {"enable_groups": ["media"]},
+                "fake-unit-model": {"enable_groups": ["media"]},
+            },
+        }
         res = admin.preview_doc_feed(
             cfg_path,
             {
@@ -452,6 +492,7 @@ class DocFeedIntegrationTests(Case):
             },
             keyfile=self.key,
             ai_caller=fake_ai_caller,
+            pricing_fetcher=lambda _u: fake_scope_pricing,
         )
         self.assertEqual(len(calls), 2)  # Must run 2 rounds: extract + internal audit
         self.assertEqual(calls[0][1], "sk-ai-demo-secret-key-9999")
@@ -622,3 +663,92 @@ class DocFeedIntegrationTests(Case):
             self.site.opts["billing_setting.billing_expr"]["s1-suno-ok"],
             'tier("request", fixed(0.25))',
         )
+
+    def test_upstream_group_scoped_models_alignment_and_combined_hash(self):
+        cfg_path = self.path / "config.json"
+        cfg_path.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        # Save a configured group key for 'video-grp'
+        save_key(self.v, self.u, "video-grp", "sk-video-group-key-0001")
+        doc_feed.save_doc_ai_config(
+            self.db,
+            self.v,
+            base_url="https://relay.example.com",
+            model="gpt-4o-mini",
+            api_key="sk-ai-scoped-test-1234",
+        )
+
+        # Document has shorthand 'seedance-2.5-slow / -480p' AND an unlisted model 'ghost-video-99'
+        raw_html = """
+        <table>
+          <tr><th>模型</th><th>分辨率</th><th>参考定价</th></tr>
+          <tr><td>seedance-2.5-slow / -480p</td><td>720p / 480p</td><td>480p ¥0.26/秒；720p ¥0.364/秒</td></tr>
+          <tr><td>ghost-video-99</td><td>720p</td><td>¥0.99/秒</td></tr>
+        </table>
+        """
+
+        # Upstream's configured group '/v1/models' actually lists 'seedance-2.5-slow-720p' and 'seedance-2.5-slow-480p'
+        seen_prompts = []
+
+        def fake_ai(base_url, api_key, model, sys_prompt, user_msg):
+            seen_prompts.append(user_msg)
+            return {
+                "models": [
+                    {
+                        "model": "seedance-2.5-slow-720p",
+                        "source_label": "seedance-2.5-slow",
+                        "category": "video",
+                        "billing": "per_second",
+                        "price": 0.364,
+                        "excerpt": "seedance-2.5-slow / -480p | 480p ¥0.26/秒；720p ¥0.364/秒",
+                    },
+                    {
+                        "model": "seedance-2.5-slow-480p",
+                        "source_label": "seedance-2.5-slow",
+                        "category": "video",
+                        "billing": "per_second",
+                        "price": 0.26,
+                        "excerpt": "seedance-2.5-slow / -480p | 480p ¥0.26/秒；720p ¥0.364/秒",
+                    },
+                    # Even if AI ignores instruction and returns unlisted model, program MUST drop it!
+                    {
+                        "model": "ghost-video-99",
+                        "category": "video",
+                        "billing": "per_second",
+                        "price": 0.99,
+                        "excerpt": "ghost-video-99 | ¥0.99/秒",
+                    },
+                ],
+                "dropped": [],
+                "fixed_count": 0,
+            }
+
+        res = admin.preview_doc_feed(
+            cfg_path,
+            {
+                "code": "s1",
+                "engine": "ai",
+                "source_type": "text",
+                "text": raw_html,
+                "price_scale": 1.0,
+            },
+            keyfile=self.key,
+            ai_caller=fake_ai,
+            pricing_fetcher=lambda _u: {"group_ratio": {"video-grp": 1.0}, "models": {}},
+            models_fetcher=lambda _url, _sk: ["seedance-2.5-slow-720p", "seedance-2.5-slow-480p"],
+        )
+        self.assertEqual(res["scope_mode"], "configured_groups")
+        self.assertEqual(res["scope_groups"], ["video-grp"])
+        self.assertEqual(res["ignored_unlisted_count"], 1)
+        self.assertEqual(res["verified_count"], 2)
+        self.assertEqual(res["unverified_count"], 0)
+        by_m = {x["model"]: x for x in res["items"]}
+        self.assertEqual(set(by_m.keys()), {"seedance-2.5-slow-720p", "seedance-2.5-slow-480p"})
+        self.assertEqual(by_m["seedance-2.5-slow-720p"]["groups"], ["video-grp"])
+        self.assertEqual(by_m["seedance-2.5-slow-720p"]["entry"]["price"], 0.364)
+        self.assertEqual(by_m["seedance-2.5-slow-480p"]["entry"]["price"], 0.26)
+        self.assertIn("seedance-2.5-slow-720p", seen_prompts[0])
+
+        # Combined doc+scope hash changes when upstream adds a model even if doc text is identical
+        h1 = doc_feed.compute_doc_hash("same doc", allowed_models=["a", "b"])
+        h2 = doc_feed.compute_doc_hash("same doc", allowed_models=["a", "b", "c"])
+        self.assertNotEqual(h1, h2)

@@ -88,6 +88,7 @@ def main():
     p.add_argument("--auto-sync", action="store_true", help="配合 --import-doc --apply --doc-url 使用：开启定时巡检 AI 自动跟进")
     p.add_argument("--apply", action="store_true", help="配合 --import-doc 使用：确认写入 data/feeds/<code>.json（默认仅预览）")
     p.add_argument("--merge", action="store_true", help="配合 --import-doc --apply 使用：合并到现有文档价而非覆盖")
+    p.add_argument("--allow-unscoped", action="store_true", help="配合 --import-doc 使用：离线调试时跳过上游分组模型清单过滤")
     a = p.add_mutually_exclusive_group(required=True)
     for flag, action in [
         ("once", "once"),
@@ -109,8 +110,25 @@ def main():
                 p.error("--import-doc 必须二选一指定 --doc-file 或 --doc-url")
             cfg_path = Path(args.config).resolve()
             cfg = load(cfg_path)
-            if not any(u["code"] == args.upstream for u in cfg["upstreams"]):
+            u = next((x for x in cfg["upstreams"] if x["code"] == args.upstream), None)
+            if not u:
                 raise ValueError("上游不存在")
+            scope = None
+            ai_creds = None
+            if not args.allow_unscoped or args.use_ai:
+                with closing(connect(cfg_path.parent)) as db:
+                    vault = Vault(db, args.key_file)
+                    if not args.allow_unscoped:
+                        scope = doc_feed.collect_upstream_group_models(u, db, vault)
+                    if args.use_ai:
+                        ai_creds = doc_feed.resolve_doc_ai_credentials(
+                            db,
+                            vault,
+                            cfg,
+                            override_base_url=args.ai_url,
+                            override_model=args.ai_model,
+                        )
+            allowed_mg = scope["model_groups"] if scope is not None else None
             html_tables = []
             source_url = ""
             if args.doc_url:
@@ -123,15 +141,7 @@ def main():
                     if plain:
                         raw_text = plain
             if args.use_ai:
-                with closing(connect(cfg_path.parent)) as db:
-                    vault = Vault(db, args.key_file)
-                    ai_base, ai_model, ai_key = doc_feed.resolve_doc_ai_credentials(
-                        db,
-                        vault,
-                        cfg,
-                        override_base_url=args.ai_url,
-                        override_model=args.ai_model,
-                    )
+                ai_base, ai_model, ai_key = ai_creds
                 preview = doc_feed.parse_with_ai_and_audit(
                     raw_text,
                     base_url=ai_base,
@@ -139,11 +149,20 @@ def main():
                     model=ai_model,
                     html_tables=html_tables,
                     price_scale=args.price_scale,
+                    allowed_model_groups=allowed_mg,
                 )
             else:
                 preview = doc_feed.parse_deterministic(
-                    raw_text, html_tables=html_tables, price_scale=args.price_scale
+                    raw_text,
+                    html_tables=html_tables,
+                    price_scale=args.price_scale,
+                    allowed_model_groups=allowed_mg,
                 )
+            if scope is not None:
+                preview["scope_mode"] = scope["scope_mode"]
+                preview["scope_groups"] = scope["groups"]
+                preview["scope_model_count"] = scope["model_count"]
+                preview["scope_notice"] = scope["scope_notice"]
             if args.apply:
                 verified_models = {
                     it["model"]: it["entry"]

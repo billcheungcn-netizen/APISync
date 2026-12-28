@@ -1990,6 +1990,7 @@ function renderDocFeed(up, docAi) {
       <thead>
         <tr>
           <th>上游原始模型名</th>
+          <th>所属分组</th>
           <th>模态</th>
           <th>计费方式</th>
           <th>核准底价</th>
@@ -2001,6 +2002,9 @@ function renderDocFeed(up, docAi) {
         ${feed.items.map((it) => `
           <tr>
             <td><strong>${esc(it.model)}</strong></td>
+            <td>${(it.groups && it.groups.length)
+              ? `<div class="doc-group-chips">${it.groups.map((g) => `<span class="badge b-muted">${esc(g)}</span>`).join("")}</div>`
+              : `<span class="text-muted">—</span>`}</td>
             <td><span class="badge b-info">${esc(DOC_CAT_LABELS[it.category] || it.category)}</span></td>
             <td>${esc(DOC_BILLING_LABELS[it.billing] || it.billing)}</td>
             <td><strong>${esc(it.summary)}</strong></td>
@@ -2310,7 +2314,7 @@ function openDocFeedModal() {
   );
   dlg.addEventListener("close", () => dlg.classList.remove("doc-modal-wide"), { once: true });
 
-  addModalNote("支持「规则表格解析（免费）」与「AI 实时抓取 + 内部双重复检（第1轮提取 → 第2轮AI复检 → 第3轮原文数字与单位硬核对）」；同步时与上游 /api/pricing 交叉互验。");
+  addModalNote("流程：先拉取该上游已配分组的真实在架模型清单（未录分组 Key 时暂用上游 /api/pricing 未排除分组清单），再按清单定向到文档查价；未上架模型自动忽略，同步时与 /api/pricing 交叉互验。");
 
   const engineSel = addModalField("解析引擎", curAi.key_set ? "ai" : "table", [
     ["table", "⚡ 通用表格规则解析（免费·无需 Key，适合规整表格/CSV/Markdown/HTML/JSON）"],
@@ -2541,10 +2545,22 @@ function openDocFeedModal() {
         await fetchDashboard();
       }
       const items = res.items || [];
+      const scopeModeLabel = res.scope_mode === "configured_groups"
+        ? "已配分组 Key 精确清单"
+        : "上游 /api/pricing 在架清单";
+      const scopeGroupsText = (res.scope_groups || []).length
+        ? (res.scope_groups || []).join("、")
+        : "—";
+      const ignoredCnt = Number(res.ignored_unlisted_count || 0);
+      const scopeLine = `范围：${scopeModeLabel}（分组：${scopeGroupsText}，在架 ${Number(res.scope_model_count || 0)} 个模型）`;
+      const extraNotes = [res.scope_notice, ...(res.scope_warnings || [])].filter(Boolean);
       previewSummary.classList.remove("hidden");
       if (!items.length) {
         previewSummary.className = "wizard-preview warn";
-        previewSummary.textContent = "未识别到有效的模型价格条目，请检查原文是否包含模型名与明确价格。";
+        previewSummary.innerHTML =
+          `<div>${esc(scopeLine)}</div>` +
+          `<div>文档中未匹配到当前上游在架模型的明确价格${ignoredCnt ? `（已自动忽略 ${ignoredCnt} 个未上架模型）` : ""}，请检查文档内容或上游分组配置。</div>` +
+          (extraNotes.length ? `<div class="doc-scope-note">${esc(extraNotes.join("；"))}</div>` : "");
         previewWrap.classList.add("hidden");
         previewWrap.innerHTML = "";
         return;
@@ -2555,8 +2571,13 @@ function openDocFeedModal() {
         const a = res.audit_summary;
         auditText = ` · AI 1轮提取 ${a.round1_count} → 2轮复检 ${a.round2_count}（修正 ${a.ai_fixed_count} / 剔除 ${a.ai_dropped_count}）`;
       }
-      previewSummary.textContent = `解析完成（引擎: ${res.engine}）${auditText} · 识别 ${items.length} 个模型，程序硬核对通过 ${res.verified_count} 个` +
-        (res.unverified_count ? `，⚠️ 未通过核对 ${res.unverified_count} 个（默认未勾选）` : " ✅");
+      const ignoreText = ignoredCnt ? `（已自动忽略 ${ignoredCnt} 个未上架模型）` : "";
+      const summaryLine = `解析完成（引擎: ${res.engine}）${auditText} · 命中在架模型 ${items.length} 个${ignoreText}，程序硬核对通过 ${res.verified_count} 个` +
+        (res.unverified_count ? `，⚠️ 待核对 ${res.unverified_count} 个（默认未勾选）` : " ✅");
+      previewSummary.innerHTML =
+        `<div>${esc(scopeLine)}</div>` +
+        `<div>${esc(summaryLine)}</div>` +
+        (extraNotes.length ? `<div class="doc-scope-note">${esc(extraNotes.join("；"))}</div>` : "");
       previewWrap.classList.remove("hidden");
       previewWrap.innerHTML = `
         <table>
@@ -2564,7 +2585,8 @@ function openDocFeedModal() {
             <tr>
               <th>选</th>
               <th>模型名</th>
-              <th>模态</th>
+              <th>所属分组</th>
+              <th>模态 · 计费</th>
               <th>文档原价</th>
               <th>入库底价</th>
               <th>复检状态</th>
@@ -2575,12 +2597,15 @@ function openDocFeedModal() {
               <tr>
                 <td><input type="checkbox" data-doc-pick="${idx}" ${it.verified ? "checked" : ""} /></td>
                 <td><strong>${esc(it.model)}</strong></td>
+                <td>${(it.groups && it.groups.length)
+                  ? `<div class="doc-group-chips">${it.groups.map((g) => `<span class="badge b-muted">${esc(g)}</span>`).join("")}</div>`
+                  : `<span class="text-muted">—</span>`}</td>
                 <td>${esc(DOC_CAT_LABELS[it.category] || it.category)} · ${esc(DOC_BILLING_LABELS[it.billing] || it.billing)}</td>
                 <td>${esc(it.raw_summary)}</td>
                 <td><strong>${esc(it.scaled_summary)}</strong></td>
                 <td>${it.verified
                   ? `<span class="badge b-ok">复检通过</span>`
-                  : `<span class="badge b-err" title="${esc((it.issues || []).join("；"))}">⚠️ 待核对</span>`}</td>
+                  : `<span class="badge b-err">⚠️ 待核对</span>${(it.issues && it.issues.length) ? `<div class="doc-issue-hint">${esc(it.issues.join("；"))}</div>` : ""}`}</td>
               </tr>
             `).join("")}
           </tbody>

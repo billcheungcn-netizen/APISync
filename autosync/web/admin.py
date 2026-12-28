@@ -1200,7 +1200,7 @@ def build_model_pricing_map(u, rows, bg, bm):
     return out
 
 
-def get_doc_feed_view(folder, code):
+def get_doc_feed_view(folder, code, channel_model_groups=None):
     meta = doc_feed.load_feed_meta(folder, code)
     if not meta:
         return {
@@ -1217,9 +1217,11 @@ def get_doc_feed_view(folder, code):
             "count": 0,
             "items": [],
         }
+    fallback_groups = channel_model_groups or {}
     items = [
         {
             "model": m,
+            "groups": list(entry.get("groups") or fallback_groups.get(m) or []),
             "category": entry.get("category", ""),
             "billing": entry.get("billing", ""),
             "summary": doc_feed.format_entry_summary(entry, raw=False),
@@ -1366,7 +1368,14 @@ def toggle_doc_feed_auto_sync(path, keyfile, data):
         }
 
 
-def preview_doc_feed(path, data, keyfile="/run/secrets/vault.key", ai_caller=None):
+def preview_doc_feed(
+    path,
+    data,
+    keyfile="/run/secrets/vault.key",
+    ai_caller=None,
+    pricing_fetcher=None,
+    models_fetcher=None,
+):
     path = Path(path).resolve()
     check(isinstance(data, dict), "请求格式无效。")
     cfg = load(path)
@@ -1381,6 +1390,47 @@ def preview_doc_feed(path, data, keyfile="/run/secrets/vault.key", ai_caller=Non
     price_scale = _req_num(
         data.get("price_scale", 1.0), "价格换算系数", 0.0, 10000.0
     )
+
+    # 先按方案 A 拉取该上游的真实分组可用模型清单，作为文档定向查价的权威白名单
+    with closing(connect(path.parent)) as db:
+        v = Vault(db, keyfile)
+        try:
+            scope = doc_feed.collect_upstream_group_models(
+                u,
+                db,
+                v,
+                pricing_fetcher=pricing_fetcher,
+                models_fetcher=models_fetcher,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise Notice(str(exc)) from None
+
+        ai_creds = None
+        if engine == "ai":
+            ai_url_in = str(data.get("ai_base_url") or "").strip()
+            ai_model_in = str(data.get("ai_model") or "").strip()
+            ai_key_in = str(data.get("ai_api_key") or "").strip()
+            save_ai = bool(data.get("save_ai_settings", False))
+            try:
+                if save_ai and (ai_url_in or ai_model_in or ai_key_in):
+                    cur_st = doc_feed.get_doc_ai_status(db, v, cfg)
+                    doc_feed.save_doc_ai_config(
+                        db,
+                        v,
+                        base_url=ai_url_in or cur_st["base_url"],
+                        model=ai_model_in or cur_st["model"],
+                        api_key=ai_key_in,
+                    )
+                ai_creds = doc_feed.resolve_doc_ai_credentials(
+                    db,
+                    v,
+                    cfg,
+                    override_base_url=ai_url_in,
+                    override_model=ai_model_in,
+                    override_api_key=ai_key_in,
+                )
+            except ValueError as exc:
+                raise Notice(str(exc)) from None
 
     html_tables = []
     source_url = ""
@@ -1402,32 +1452,7 @@ def preview_doc_feed(path, data, keyfile="/run/secrets/vault.key", ai_caller=Non
                 raw_text = plain
 
     if engine == "ai":
-        ai_url_in = str(data.get("ai_base_url") or "").strip()
-        ai_model_in = str(data.get("ai_model") or "").strip()
-        ai_key_in = str(data.get("ai_api_key") or "").strip()
-        save_ai = bool(data.get("save_ai_settings", False))
-        with closing(connect(path.parent)) as db:
-            v = Vault(db, keyfile)
-            try:
-                if save_ai and (ai_url_in or ai_model_in or ai_key_in):
-                    cur_st = doc_feed.get_doc_ai_status(db, v, cfg)
-                    doc_feed.save_doc_ai_config(
-                        db,
-                        v,
-                        base_url=ai_url_in or cur_st["base_url"],
-                        model=ai_model_in or cur_st["model"],
-                        api_key=ai_key_in,
-                    )
-                ai_base, ai_model, ai_key = doc_feed.resolve_doc_ai_credentials(
-                    db,
-                    v,
-                    cfg,
-                    override_base_url=ai_url_in,
-                    override_model=ai_model_in,
-                    override_api_key=ai_key_in,
-                )
-            except ValueError as exc:
-                raise Notice(str(exc)) from None
+        ai_base, ai_model, ai_key = ai_creds
         try:
             res = doc_feed.parse_with_ai_and_audit(
                 raw_text,
@@ -1436,17 +1461,26 @@ def preview_doc_feed(path, data, keyfile="/run/secrets/vault.key", ai_caller=Non
                 model=ai_model,
                 html_tables=html_tables,
                 price_scale=price_scale,
+                allowed_model_groups=scope["model_groups"],
                 caller=ai_caller,
             )
         except Exception as exc:  # noqa: BLE001
             raise Notice(f"AI 提取与内部复检失败：{exc}") from None
     else:
         res = doc_feed.parse_deterministic(
-            raw_text, html_tables=html_tables, price_scale=price_scale
+            raw_text,
+            html_tables=html_tables,
+            price_scale=price_scale,
+            allowed_model_groups=scope["model_groups"],
         )
     res["code"] = code
     res["source_type"] = source_type
     res["source_url"] = source_url
+    res["scope_mode"] = scope["scope_mode"]
+    res["scope_groups"] = scope["groups"]
+    res["scope_model_count"] = scope["model_count"]
+    res["scope_notice"] = scope["scope_notice"]
+    res["scope_warnings"] = scope["warnings"]
     return res
 
 
@@ -1623,6 +1657,10 @@ def build_upstream_panel(db, v, u, folder=None):
     bg = repo.baselines(db, code, "group")
     bm = repo.baselines(db, code, "model")
     model_pricing = build_model_pricing_map(u, rows, bg, bm)
+    channel_model_groups = {}
+    for r in rows:
+        for orig_m in (r.get("mapping") or {}):
+            channel_model_groups.setdefault(orig_m, []).append(r["group"])
     return {
         "code": code,
         "rows": rows,
@@ -1638,7 +1676,11 @@ def build_upstream_panel(db, v, u, folder=None):
         "miss_items": miss_items,
         "auto_removed": auto_removed,
         "snapshots": repo.list_snapshots(db, code, limit=15),
-        "doc_feed": get_doc_feed_view(folder, code) if folder is not None else None,
+        "doc_feed": (
+            get_doc_feed_view(folder, code, channel_model_groups=channel_model_groups)
+            if folder is not None
+            else None
+        ),
     }
 
 

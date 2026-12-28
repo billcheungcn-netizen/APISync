@@ -13,13 +13,14 @@ import tempfile
 import time
 import urllib.error
 import urllib.request as http
+from collections.abc import Iterable
 from decimal import Decimal
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..clients.http_base import NoRedirect, PublicHTTPS, RemoteError
+from ..clients.http_base import Client, NoRedirect, PublicHTTPS, RemoteError
 from ..engine.pricing_guard import (
     RES_ORDER,
     classify_model_modality,
@@ -30,6 +31,7 @@ from ..engine.pricing_guard import (
     to_decimal,
 )
 from ..security import host
+from .standard_newapi import parse as parse_upstream_pricing
 
 MAX_DOC_CHARS = 120_000
 MAX_AI_INPUT_CHARS = 48_000
@@ -42,10 +44,31 @@ _VALID_CATEGORIES = ("video", "audio", "image", "text")
 _VALID_BILLINGS = ("per_request", "per_second", "per_second_res", "token_ratio")
 
 
-def compute_doc_hash(raw_text: str) -> str:
-    """对文档正文做空白归一化后计算 SHA-256 指纹，用于定时巡检去重（内容未变则 0 AI 调用）。"""
+def compute_doc_hash(
+    raw_text: str,
+    allowed_models: Iterable[str] | None = None,
+) -> str:
+    """对文档正文（以及可选的上游在架模型清单）计算 SHA-256 指纹，用于定时巡检去重。"""
     normalized = "\n".join(" ".join(ln.split()) for ln in (raw_text or "").splitlines() if ln.strip())
+    if allowed_models is not None:
+        scope_list = sorted({str(m).strip() for m in allowed_models if str(m).strip()})
+        normalized += "\n__SCOPE__\n" + "\n".join(scope_list)
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _sanitize_groups(raw_groups: Any) -> list[str]:
+    if not isinstance(raw_groups, (list, tuple, set)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for g in raw_groups:
+        gs = str(g or "").strip()[:64]
+        if gs and gs not in seen:
+            seen.add(gs)
+            out.append(gs)
+            if len(out) >= 32:
+                break
+    return sorted(out)
 
 
 # -------------------------
@@ -255,6 +278,8 @@ def verify_item_against_source(
     model_name: str,
     raw_item: dict[str, Any],
     source_nums: set[str] | None = None,
+    *,
+    in_upstream_scope: bool = False,
 ) -> tuple[bool, list[str]]:
     """校验模型名、所有原始价格数字及计费单位是否与文档原文一致（防 AI 幻觉）。"""
     issues: list[str] = []
@@ -262,7 +287,12 @@ def verify_item_against_source(
         return False, ["缺少原文内容"]
     low_src = raw_text.lower()
     src_alias = str(raw_item.get("source_label") or "").strip().lower()
-    name_found = model_name.lower() in low_src or (bool(src_alias) and src_alias in low_src)
+    m_low = model_name.lower()
+    name_found = m_low in low_src or (bool(src_alias) and src_alias in low_src)
+    if not name_found and in_upstream_scope and "-" in m_low:
+        stem = m_low.rsplit("-", 1)[0]
+        if len(stem) >= 4 and stem in low_src:
+            name_found = True
     if not name_found:
         issues.append(f"原文未出现模型名 {model_name}")
     nums_in_src = source_nums if source_nums is not None else extract_source_number_set(raw_text)
@@ -339,6 +369,12 @@ def normalize_entry(
         return None
     category = _infer_category(name, str(raw_item.get("category") or ""), billing)
     excerpt = str(raw_item.get("excerpt") or "").strip()[:240]
+    groups = _sanitize_groups(raw_item.get("groups"))
+
+    def _attach_groups(d: dict[str, Any]) -> dict[str, Any]:
+        if groups:
+            d["groups"] = groups
+        return d
 
     if billing == "per_second_res":
         raw_tiers = raw_item.get("tiers")
@@ -359,13 +395,15 @@ def normalize_entry(
         for r, v in clean_tiers.items():
             if r not in ordered_tiers:
                 ordered_tiers[r] = v
-        return {
-            "category": "video" if category not in ("video", "audio") else category,
-            "billing": "per_second_res",
-            "tiers": ordered_tiers,
-            "raw_tiers": raw_clean_tiers,
-            "excerpt": excerpt,
-        }
+        return _attach_groups(
+            {
+                "category": "video" if category not in ("video", "audio") else category,
+                "billing": "per_second_res",
+                "tiers": ordered_tiers,
+                "raw_tiers": raw_clean_tiers,
+                "excerpt": excerpt,
+            }
+        )
 
     if billing in ("per_second", "per_request"):
         raw_p = raw_item.get("price")
@@ -374,13 +412,15 @@ def normalize_entry(
         scaled_p = round_num(to_decimal(raw_p) * scale, 6)
         if not is_valid_positive_number(scaled_p):
             return None
-        return {
-            "category": category,
-            "billing": billing,
-            "price": scaled_p,
-            "raw_price": round_num(raw_p, 6),
-            "excerpt": excerpt,
-        }
+        return _attach_groups(
+            {
+                "category": category,
+                "billing": billing,
+                "price": scaled_p,
+                "raw_price": round_num(raw_p, 6),
+                "excerpt": excerpt,
+            }
+        )
 
     # token_ratio：支持直接给 model_ratio + completion_ratio，或给 每1M输入/输出价
     in_1m = raw_item.get("input_price_per_1m")
@@ -392,15 +432,17 @@ def normalize_entry(
         cr = round_num(out_d / in_d, 6)
         if not is_valid_positive_number(mr) or not is_valid_positive_number(cr):
             return None
-        return {
-            "category": "text",
-            "billing": "token_ratio",
-            "model_ratio": mr,
-            "completion_ratio": cr,
-            "raw_input_1m": round_num(in_1m, 6),
-            "raw_output_1m": round_num(out_1m, 6),
-            "excerpt": excerpt,
-        }
+        return _attach_groups(
+            {
+                "category": "text",
+                "billing": "token_ratio",
+                "model_ratio": mr,
+                "completion_ratio": cr,
+                "raw_input_1m": round_num(in_1m, 6),
+                "raw_output_1m": round_num(out_1m, 6),
+                "excerpt": excerpt,
+            }
+        )
 
     mr_raw = raw_item.get("model_ratio")
     cr_raw = raw_item.get("completion_ratio")
@@ -409,13 +451,15 @@ def normalize_entry(
         cr = round_num(cr_raw, 6)
         if not is_valid_positive_number(mr) or not is_valid_positive_number(cr):
             return None
-        return {
-            "category": "text",
-            "billing": "token_ratio",
-            "model_ratio": mr,
-            "completion_ratio": cr,
-            "excerpt": excerpt,
-        }
+        return _attach_groups(
+            {
+                "category": "text",
+                "billing": "token_ratio",
+                "model_ratio": mr,
+                "completion_ratio": cr,
+                "excerpt": excerpt,
+            }
+        )
     return None
 
 
@@ -651,8 +695,10 @@ def _parse_variant_price_map(
     cat_hint: str,
     unit_hint: str,
     raw_model_cell: str,
+    *,
+    allowed_models: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """当一行含多个变体且定价列含多个分号分段时，按标签精确拆分到各变体模型。"""
+    """当一行含多个变体且定价列含多个分号分段时，按标签（及上游在架清单）精确拆分到各变体模型。"""
     if len(variants) <= 1:
         return {}
     segs = [s.strip() for s in re.split(r"[;；\n]+", price_text or "") if s.strip()]
@@ -668,27 +714,60 @@ def _parse_variant_price_map(
         return {}
 
     # 按标签长度降序匹配，避免短后缀（如 "933"）抢先命中更具体的变体（如 "720p-933"）
-    ordered_segs = sorted(seg_entries, key=lambda x: len(x[0]), reverse=True)
+    ordered_segs = sorted(enumerate(seg_entries), key=lambda x: len(x[1][0]), reverse=True)
     matched: dict[str, dict[str, Any]] = {}
+    used_seg_indices: set[int] = set()
+    unmatched_variants: list[tuple[str, str]] = []
     for m_name, short_lbl in variants:
         m_low = m_name.lower()
-        chosen = None
-        for seg_lbl, seg_price in ordered_segs:
+        chosen_idx = None
+        chosen_price = None
+        for idx, (seg_lbl, seg_price) in ordered_segs:
+            if idx in used_seg_indices:
+                continue
             if seg_lbl == short_lbl or m_low == seg_lbl:
-                chosen = seg_price
+                chosen_idx = idx
+                chosen_price = seg_price
                 break
-        if chosen is None:
-            for seg_lbl, seg_price in ordered_segs:
+        if chosen_price is None:
+            for idx, (seg_lbl, seg_price) in ordered_segs:
+                if idx in used_seg_indices:
+                    continue
                 if m_low.endswith("-" + seg_lbl):
-                    chosen = seg_price
+                    chosen_idx = idx
+                    chosen_price = seg_price
                     break
-        if chosen is not None:
-            p = _parse_price_cell(chosen, m_name, cat_hint, unit_hint)
+        if chosen_price is not None and chosen_idx is not None:
+            p = _parse_price_cell(chosen_price, m_name, cat_hint, unit_hint)
             if p is not None:
                 p["source_label"] = variants[0][0]
                 matched[m_name] = p
-    # 如果首个基础模型没直接匹配到独立标签，但所有分段本身构成分辨率按秒阶梯（如 seedance-2.5-slow / -480p），
-    # 让首个基础模型保留完整分辨率按秒价，其余按标签拆分。
+                used_seg_indices.add(chosen_idx)
+                continue
+        unmatched_variants.append((m_name, short_lbl))
+
+    # 剩一配一：当恰好剩下 1 个未匹配变体和 1 段未匹配价格（如 seedance-2.5-slow / -480p 对 480p/720p），
+    # 优先用上游权威在架清单确认真实命名（如 seedance-2.5-slow-720p vs seedance-2.5-slow），
+    # 若该基础名不在多分辨率场景中，则按单段价格精确配对，避免与 AI 产生无谓形态分歧。
+    remaining_segs = [
+        seg_entries[i] for i in range(len(seg_entries)) if i not in used_seg_indices
+    ]
+    if matched and len(unmatched_variants) == 1 and len(remaining_segs) == 1:
+        rem_name, _ = unmatched_variants[0]
+        rem_lbl, rem_price = remaining_segs[0]
+        target_name = rem_name
+        if allowed_models is not None:
+            alt_cand = f"{rem_name}-{rem_lbl}".lower()
+            if rem_name.lower() in allowed_models:
+                target_name = allowed_models[rem_name.lower()]
+            elif alt_cand in allowed_models:
+                target_name = allowed_models[alt_cand]
+        p = _parse_price_cell(rem_price, target_name, cat_hint, unit_hint)
+        if p is not None:
+            p["source_label"] = variants[0][0]
+            matched[target_name] = p
+            return matched
+
     first_name = variants[0][0]
     if matched and first_name not in matched:
         full_p = _parse_price_cell(price_text, first_name, cat_hint, unit_hint)
@@ -698,7 +777,11 @@ def _parse_variant_price_map(
     return matched
 
 
-def _parse_rows_to_models(rows: list[list[str]]) -> dict[str, dict[str, Any]]:
+def _parse_rows_to_models(
+    rows: list[list[str]],
+    *,
+    allowed_models: dict[str, str] | None = None,
+) -> dict[str, dict[str, Any]]:
     if not rows:
         return {}
     header = [c.strip().lower() for c in rows[0]]
@@ -782,7 +865,12 @@ def _parse_rows_to_models(rows: list[list[str]]) -> dict[str, dict[str, Any]]:
             )
             if price_txt and len(variants) > 1:
                 v_map = _parse_variant_price_map(
-                    variants, price_txt, cat_hint, unit_hint, raw_m_cell
+                    variants,
+                    price_txt,
+                    cat_hint,
+                    unit_hint,
+                    raw_m_cell,
+                    allowed_models=allowed_models,
                 )
                 if v_map:
                     for vm, vp in v_map.items():
@@ -852,11 +940,17 @@ def parse_deterministic(
     *,
     html_tables: list[list[list[str]]] | None = None,
     price_scale: float = 1.0,
+    allowed_model_groups: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """引擎 A：确定性解析 JSON / HTML表格 / Markdown表格 / CSV / TSV / 结构化行文本。"""
     source_nums = extract_source_number_set(raw_text)
     raw_models: dict[str, dict[str, Any]] = {}
     detected_format = "table"
+    allowed_canon = (
+        {m.lower(): m for m in allowed_model_groups}
+        if allowed_model_groups is not None
+        else None
+    )
 
     json_models = _parse_json_feed(raw_text)
     if json_models:
@@ -865,7 +959,7 @@ def parse_deterministic(
     else:
         tables = list(html_tables or []) + _extract_markdown_and_delimited_tables(raw_text)
         for tbl in tables:
-            raw_models.update(_parse_rows_to_models(tbl))
+            raw_models.update(_parse_rows_to_models(tbl, allowed_models=allowed_canon))
         if not raw_models:
             raw_models = _parse_free_lines(raw_text)
             detected_format = "lines"
@@ -876,8 +970,12 @@ def parse_deterministic(
         price_scale=price_scale,
         source_nums=source_nums,
         engine=detected_format,
+        allowed_model_groups=allowed_model_groups,
     )
-    res["doc_hash"] = compute_doc_hash(raw_text)
+    res["doc_hash"] = compute_doc_hash(
+        raw_text,
+        allowed_models=allowed_model_groups.keys() if allowed_model_groups is not None else None,
+    )
     return res
 
 
@@ -888,20 +986,50 @@ def _build_preview_items(
     price_scale: float,
     source_nums: set[str],
     engine: str,
+    allowed_model_groups: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     skipped: list[str] = []
+    ignored_unlisted: list[str] = []
+    canon_map = (
+        {m.lower(): m for m in allowed_model_groups}
+        if allowed_model_groups is not None
+        else None
+    )
+    seen_canon: set[str] = set()
     for m_name, raw_item in list(raw_models.items())[:MAX_FEED_MODELS]:
-        norm = normalize_entry(m_name, raw_item, price_scale=price_scale)
+        target_name = str(m_name or "").strip()
+        groups: list[str] = []
+        in_scope = False
+        if canon_map is not None:
+            matched_canon = canon_map.get(target_name.lower())
+            if matched_canon is None:
+                ignored_unlisted.append(target_name)
+                continue
+            target_name = matched_canon
+            groups = _sanitize_groups(allowed_model_groups.get(target_name))
+            in_scope = True
+        if target_name in seen_canon:
+            continue
+        seen_canon.add(target_name)
+        item_with_groups = dict(raw_item)
+        if groups:
+            item_with_groups["groups"] = groups
+        norm = normalize_entry(target_name, item_with_groups, price_scale=price_scale)
         if norm is None:
-            skipped.append(str(m_name))
+            skipped.append(target_name)
             continue
         verified, issues = verify_item_against_source(
-            raw_text, m_name, raw_item, source_nums=source_nums
+            raw_text,
+            target_name,
+            item_with_groups,
+            source_nums=source_nums,
+            in_upstream_scope=in_scope,
         )
         items.append(
             {
-                "model": m_name,
+                "model": target_name,
+                "groups": groups or _sanitize_groups(norm.get("groups")),
                 "category": norm["category"],
                 "billing": norm["billing"],
                 "entry": {
@@ -924,6 +1052,7 @@ def _build_preview_items(
         "verified_count": sum(1 for x in items if x["verified"]),
         "unverified_count": sum(1 for x in items if not x["verified"]),
         "skipped_count": len(skipped),
+        "ignored_unlisted_count": len(ignored_unlisted),
     }
 
 
@@ -935,12 +1064,15 @@ _AI_EXTRACT_PROMPT = """你是一个严谨的 API 价目表提取器。请只从
 
 严格规则：
 1. 绝不编造或推算原文中没有出现的数字，也不要自行换算汇率。
-2. 仅提取以下 4 种计费方式之一：
+2. 如果用户提供了【上游分组在架模型清单（唯一权威白名单）】：
+   - 只为该清单中存在的模型查价，清单之外的未上架模型一律直接忽略、禁止输出！
+   - 若文档使用斜杠/简写合并多个型号（如 "model-480p / 720p" 或 "foo / -480p"），请严格对齐到权威清单里的精确模型名，并在该条附加 "source_label" 填写文档原文里出现的基础名。
+   - 若清单中的某个模型在文档里未写明确价格、或写着"按现网标准计费"，直接跳过，不要输出。
+3. 仅提取以下 4 种计费方式之一：
    - per_request: 固定按次/按张/按首，字段 {"model","category","billing":"per_request","price":数字,"excerpt":"原文片段"}
    - per_second: 单一按秒计费，字段 {"model","category":"video","billing":"per_second","price":数字,"excerpt":"原文片段"}
    - per_second_res: 按分辨率每秒计费，字段 {"model","category":"video","billing":"per_second_res","tiers":{"720p":数字,"1080p":数字},"excerpt":"原文片段"}
    - token_ratio: 文本按 Token 计费，字段 {"model","category":"text","billing":"token_ratio","input_price_per_1m":数字,"output_price_per_1m":数字,"excerpt":"原文片段"}（若原文直接写模型倍率与补全倍率则用 "model_ratio" 与 "completion_ratio"）
-3. 如果一行用斜杠合并了多个模型变体（如 "model-480p / 720p" 且价格分别为 "480p ¥3.25/次; 720p ¥4.55/次"），请拆分成独立模型条目，并在每条附加 "source_label" 填写原文里出现的基础模型名。
 4. category 只能是 "video" | "audio" | "image" | "text"。
 5. 纯规格参数表（无价格）、写着"按现网计费"、或价格为 0 的模型直接跳过，不要输出。
 6. 输出 JSON 格式必须为：{"models":[...]}。"""
@@ -948,18 +1080,20 @@ _AI_EXTRACT_PROMPT = """你是一个严谨的 API 价目表提取器。请只从
 _AI_AUDIT_PROMPT = """你是一个严格的 API 定价审计员。你会收到：
 1. 文档原文；
 2. 第一轮 AI 提取的候选价格表；
-3. 程序确定性规则解析出的对照参考（可能不完整，仅供交叉核对）。
+3. 程序确定性规则解析出的对照参考（可能不完整，仅供交叉核对）；
+4. 可选的【上游分组在架模型清单（唯一权威白名单）】。
 
 请把候选价格表逐条对照文档原文复检，检查以下致命错误：
+- 若提供了【上游分组在架模型清单】，严禁输出不在该清单中的模型，并核对斜杠简写是否精确对齐到了清单中的真实模型名；
 - 严禁把规格参数（如 4K、10种、4-45秒）当成价格；
 - 严禁把按次(/次)误标成按秒(/秒)，或把按秒(/秒)误标成按次(/次)；
 - 严禁把斜杠合并的多变体模型价格张冠李戴；
-- 严禁遗漏文档中明确标价的模型或漏掉某个分辨率档位；
+- 严禁遗漏清单中在文档有明确标价的模型或漏掉某个分辨率档位；
 - 所有价格数字必须与原文完全一致，不得自行换算汇率。
 
 只返回纯 JSON，格式必须为：
 {"models":[...], "dropped":[{"model":"...","reason":"..."}], "fixed_count": 整数}
-其中 "models" 为复检通过/修正后的最终完整模型数组（每项字段格式与提取要求完全一致，保留 excerpt）。"""
+其中 "models" 为复检通过/修正后的最终完整模型数组（每项字段格式与提取要求完全一致，保留 excerpt 与 source_label）。"""
 
 
 def normalize_ai_base_url(raw_url: str) -> str:
@@ -1128,6 +1262,19 @@ def _entries_list_to_map(entries: list[Any]) -> dict[str, dict[str, Any]]:
     return raw_models
 
 
+def _format_scope_for_ai(allowed_model_groups: dict[str, list[str]]) -> str:
+    by_group: dict[str, list[str]] = {}
+    for m, gs in sorted(allowed_model_groups.items()):
+        for g in gs or ["default"]:
+            by_group.setdefault(g, []).append(m)
+    lines = [
+        f"【上游分组在架模型清单（唯一权威白名单，共 {len(allowed_model_groups)} 个；仅查清单内模型的价格，清单外未上架模型直接忽略）】"
+    ]
+    for g, ms in sorted(by_group.items()):
+        lines.append(f"- 分组 {g}: {', '.join(sorted(ms))}")
+    return "\n".join(lines)[:16_000]
+
+
 def parse_with_ai_and_audit(
     raw_text: str,
     *,
@@ -1136,34 +1283,49 @@ def parse_with_ai_and_audit(
     model: str,
     html_tables: list[list[list[str]]] | None = None,
     price_scale: float = 1.0,
+    allowed_model_groups: dict[str, list[str]] | None = None,
     caller=None,
 ) -> dict[str, Any]:
     """
     三步 AI 文档解析与内部复检闭环：
-      1) 第 1 轮 AI 提取；
-      2) 第 2 轮 AI 内部比对复检（结合文档原文 + 程序确定性表格解析器对照参考）；
-      3) 第 3 轮程序确定性硬复检（原文数字核对 + 单位一致性核对 + 确定性结果差异提示）。
+      1) 第 1 轮 AI 定向查价（带上游分组在架模型清单，忽略未上架模型）；
+      2) 第 2 轮 AI 内部比对复检（结合文档原文 + 程序确定性规则对照参考 + 权威清单）；
+      3) 第 3 轮程序确定性硬过滤与硬复检（强白名单截断 + 原文数字核对 + 单位一致性核对 + 规则形态差异提示）。
     """
     fn = caller or call_openai_compatible_json
     doc_snippet = (raw_text or "")[:MAX_AI_INPUT_CHARS]
 
-    # 对照基线：程序确定性规则解析
-    det_ref = parse_deterministic(raw_text, html_tables=html_tables, price_scale=1.0)
+    # 对照基线：程序确定性规则解析（同样限定在上游在架清单内）
+    det_ref = parse_deterministic(
+        raw_text,
+        html_tables=html_tables,
+        price_scale=1.0,
+        allowed_model_groups=allowed_model_groups,
+    )
     det_map = {it["model"]: it["entry"] for it in det_ref["items"] if it["verified"]}
+    scope_block = (
+        "\n\n" + _format_scope_for_ai(allowed_model_groups)
+        if allowed_model_groups is not None
+        else ""
+    )
 
-    # 第 1 轮：AI 提取
+    # 第 1 轮：AI 定向提取
     step1 = fn(
         base_url,
         api_key,
         model,
         _AI_EXTRACT_PROMPT,
-        "请从以下文档原文中提取模型价格表（严格只输出 JSON）：\n\n" + doc_snippet,
+        "请从以下文档原文中提取模型价格表（严格只输出 JSON）："
+        + scope_block
+        + "\n\n【文档原文】\n"
+        + doc_snippet,
     )
     step1_models = step1.get("models") or []
 
-    # 第 2 轮：AI 内部对照原文复检
+    # 第 2 轮：AI 内部对照原文与权威清单复检
     audit_user_msg = (
-        "【文档原文】\n"
+        (scope_block.lstrip("\n") + "\n\n" if scope_block else "")
+        + "【文档原文】\n"
         + doc_snippet
         + "\n\n【第一轮 AI 提取结果】\n"
         + json.dumps(step1_models, ensure_ascii=False)
@@ -1176,7 +1338,7 @@ def parse_with_ai_and_audit(
     dropped = step2.get("dropped") if isinstance(step2.get("dropped"), list) else []
     fixed_count = int(step2.get("fixed_count") or 0) if isinstance(step2.get("fixed_count"), int) else 0
 
-    # 第 3 轮：程序确定性硬复检（原文数字 + 单位一致性）
+    # 第 3 轮：程序确定性硬过滤 + 硬复检（白名单截断 + 原文数字 + 单位一致性）
     source_nums = extract_source_number_set(raw_text)
     preview = _build_preview_items(
         raw_text,
@@ -1184,6 +1346,7 @@ def parse_with_ai_and_audit(
         price_scale=price_scale,
         source_nums=source_nums,
         engine="ai_audited",
+        allowed_model_groups=allowed_model_groups,
     )
 
     # 补充与确定性解析器的一致性标记（供审阅与日志）
@@ -1201,7 +1364,10 @@ def parse_with_ai_and_audit(
 
     preview["verified_count"] = sum(1 for x in preview["items"] if x["verified"])
     preview["unverified_count"] = sum(1 for x in preview["items"] if not x["verified"])
-    preview["doc_hash"] = compute_doc_hash(raw_text)
+    preview["doc_hash"] = compute_doc_hash(
+        raw_text,
+        allowed_models=allowed_model_groups.keys() if allowed_model_groups is not None else None,
+    )
     preview["audit_summary"] = {
         "round1_count": len(step1_models),
         "round2_count": len(audited_raw),
@@ -1209,10 +1375,140 @@ def parse_with_ai_and_audit(
         "ai_dropped_count": len(dropped),
         "det_ref_count": len(det_map),
         "det_disagreements": det_disagreements,
+        "ignored_unlisted_count": preview.get("ignored_unlisted_count", 0),
         "verified_count": preview["verified_count"],
         "unverified_count": preview["unverified_count"],
     }
     return preview
+
+
+def collect_upstream_group_models(
+    u: dict[str, Any],
+    db=None,
+    vault=None,
+    *,
+    parsed_api: dict[str, Any] | None = None,
+    pricing_fetcher=None,
+    models_fetcher=None,
+) -> dict[str, Any]:
+    """
+    先拉取上游各分组的真实在架可用模型清单，作为文档查价的权威白名单（方案 A）：
+      1) 若该上游已录入未排除分组的加密 API Key：逐组调用上游 /v1/models 获取该分组真实可调用模型
+         （单个分组 /v1/models 失败时降级用 /api/pricing 中该分组 enable_groups 补全并记告警）；
+      2) 若尚未录入任何分组 Key：自动退而拉取上游公开 /api/pricing 中所有未排除分组的在架模型，
+         并返回清晰提示建议录入分组 Key 以精确按已配分组过滤；
+      3) 若无法连上上游且没有任何可用分组 Key：抛出 RemoteError 阻断盲抓。
+    """
+    code = str(u.get("code") or "").strip()
+    exclude_groups = set(u.get("exclude_groups") or [])
+    exclude_models = set(u.get("exclude_models") or [])
+    warnings: list[str] = []
+
+    saved_group_keys: dict[str, str] = {}
+    if db is not None and vault is not None and code:
+        for row in db.execute(
+            "SELECT upstream_group FROM upstream_tokens WHERE upstream_code=?",
+            (code,),
+        ):
+            g = str(row[0] or "").strip()
+            if not g or g in exclude_groups:
+                continue
+            try:
+                sk = vault.get(u, g)
+            except ValueError:
+                sk = None
+            if sk:
+                saved_group_keys[g] = sk
+
+    api_data = parsed_api
+    pricing_err = ""
+    if api_data is None:
+        try:
+            if pricing_fetcher is not None:
+                api_data = pricing_fetcher(u)
+            else:
+                raw_pricing = Client(u).call(u.get("pricing_path") or "/api/pricing", raw=True)
+                api_data = parse_upstream_pricing(raw_pricing)
+        except Exception as exc:  # noqa: BLE001
+            pricing_err = type(exc).__name__
+            api_data = None
+
+    model_groups: dict[str, list[str]] = {}
+    covered_groups: set[str] = set()
+    scope_notice = ""
+
+    if saved_group_keys:
+        scope_mode = "configured_groups"
+        fetch_models_fn = models_fetcher or fetch_ai_models
+        api_models = (api_data or {}).get("models") or {}
+        for g in sorted(saved_group_keys):
+            sk = saved_group_keys[g]
+            grp_models: list[str] = []
+            try:
+                grp_models = list(fetch_models_fn(u["base_url"], sk))
+            except Exception:  # noqa: BLE001
+                grp_models = [
+                    m
+                    for m, info in api_models.items()
+                    if g in (info.get("enable_groups") or [])
+                ]
+                if grp_models:
+                    warnings.append(
+                        f"分组 {g} 调用 /v1/models 失败，已降级使用 /api/pricing 分组清单"
+                    )
+                else:
+                    warnings.append(f"分组 {g} 拉取可用模型失败")
+            if grp_models:
+                covered_groups.add(g)
+                for m in grp_models:
+                    ms = str(m or "").strip()
+                    if not ms or ms in exclude_models:
+                        continue
+                    model_groups.setdefault(ms, []).append(g)
+        if not model_groups:
+            raise RemoteError(
+                "无法从已配分组拉取可用模型清单，请先在「渠道与分组」检查上游地址、网络连通性或分组 Key 是否有效"
+            )
+    else:
+        scope_mode = "pricing_all_groups"
+        if not api_data or not isinstance(api_data.get("models"), dict):
+            detail = f"（{pricing_err}）" if pricing_err else ""
+            raise RemoteError(
+                f"无法拉取该上游的公开分组与在架模型清单{detail}，请先在「渠道与分组」确认上游地址、网络连通性或录入分组 Key"
+            )
+        for m, info in api_data["models"].items():
+            ms = str(m or "").strip()
+            if not ms or ms in exclude_models:
+                continue
+            gs = sorted(
+                {
+                    str(g).strip()
+                    for g in (info.get("enable_groups") or [])
+                    if str(g).strip() and str(g).strip() not in exclude_groups
+                }
+            )
+            if not gs:
+                continue
+            covered_groups.update(gs)
+            model_groups[ms] = gs
+        if not model_groups:
+            raise ValueError(
+                "上游 /api/pricing 中未发现未排除分组的在架模型，请先在「渠道与分组」核对分组配置"
+            )
+        scope_notice = (
+            "当前尚未录入分组 Key，暂按上游 /api/pricing 未排除分组的在架模型查价；"
+            "录入分组 Key 后将精确按已配分组的 /v1/models 清单过滤。"
+        )
+
+    clean_map = {m: sorted(set(gs)) for m, gs in sorted(model_groups.items())}
+    return {
+        "scope_mode": scope_mode,
+        "groups": sorted(covered_groups),
+        "model_groups": clean_map,
+        "model_count": len(clean_map),
+        "scope_notice": scope_notice,
+        "warnings": warnings,
+    }
 
 
 # -------------------------
@@ -1551,14 +1847,16 @@ def refresh_upstream_doc_feed(
     *,
     dry: bool = False,
     force: bool = False,
+    allowed_model_groups: dict[str, list[str]] | None = None,
+    scope_info: dict[str, Any] | None = None,
     fetcher=None,
     ai_caller=None,
 ) -> dict[str, Any]:
     """
     定时巡检 / 同步前自动检查并刷新上游外部文档价：
       - 未开启 auto_sync 或无 source_url -> 直接返回现有 models（0 网络、0 AI）；
-      - 拉取文档并算 SHA-256 哈希，未变化 -> 复用旧价目表（0 AI 调用）；
-      - 文档已变化 -> 走「AI 第 1 轮提取 → AI 第 2 轮内部复检 → 程序第 3 轮硬复检 + 防暴跌保护」；
+      - 拉取文档并算 SHA-256 联合指纹（文档正文 + 上游分组在架模型清单），未变化 -> 复用旧价目表（0 AI 调用）；
+      - 文档或分组模型清单已变化 -> 走「AI 第 1 轮定向查价 → AI 第 2 轮内部复检 → 程序第 3 轮白名单截断与硬复检 + 防暴跌保护」；
       - 任何抓取/AI/复检异常 -> Fail-Closed 保留上一版旧价目表并记录告警，不覆盖线上。
     """
     meta = load_feed_meta(folder, code)
@@ -1585,7 +1883,10 @@ def refresh_upstream_doc_feed(
             "warnings": [f"AI 文档巡检跳过（{err}），已沿用上一版文档价"],
         }
 
-    new_hash = compute_doc_hash(raw_text)
+    new_hash = compute_doc_hash(
+        raw_text,
+        allowed_models=allowed_model_groups.keys() if allowed_model_groups is not None else None,
+    )
     if not force and meta["doc_hash"] and new_hash == meta["doc_hash"]:
         if not dry:
             save_feed(folder, code, old_models, merge=False, last_checked_at=now_ts, last_error="")
@@ -1605,6 +1906,7 @@ def refresh_upstream_doc_feed(
             model=ai_model,
             html_tables=html_tables,
             price_scale=meta["price_scale"],
+            allowed_model_groups=allowed_model_groups,
             caller=ai_caller,
         )
     except Exception as exc:  # noqa: BLE001
@@ -1645,9 +1947,14 @@ def refresh_upstream_doc_feed(
             "warnings": [f"AI 文档复检保护拦截（{err}），已沿用上一版文档价"],
         }
 
-    # 防模型数量暴跌保护（已有 >=4 个模型时，新结果不得骤降超过一半）
-    if not force and len(old_models) >= 4 and len(verified_models) < len(old_models) * 0.5:
-        err = f"新提取核准模型数({len(verified_models)})较上一版({len(old_models)})骤降超过 50%"
+    # 防模型数量暴跌保护（已有 >=4 个在架模型时，新结果不得骤降超过一半）
+    old_in_scope_count = (
+        sum(1 for m in old_models if m in allowed_model_groups)
+        if allowed_model_groups is not None
+        else len(old_models)
+    )
+    if not force and old_in_scope_count >= 4 and len(verified_models) < old_in_scope_count * 0.5:
+        err = f"新提取核准模型数({len(verified_models)})较上一版在架数({old_in_scope_count})骤降超过 50%"
         if not dry:
             save_feed(
                 folder,
@@ -1681,7 +1988,7 @@ def refresh_upstream_doc_feed(
             last_audit_summary=audit_summary,
             last_error="",
         )
-    warns = []
+    warns = list((scope_info or {}).get("warnings") or [])
     if preview["unverified_count"] > 0:
         warns.append(
             f"AI 文档更新已通过复检入库 {len(verified_models)} 个模型，另有 {preview['unverified_count']} 个未通过原文数字/单位核对已自动丢弃"
@@ -1692,6 +1999,8 @@ def refresh_upstream_doc_feed(
         "doc_hash": new_hash,
         "count": len(verified_models),
         "unverified_count": preview["unverified_count"],
+        "ignored_unlisted_count": preview.get("ignored_unlisted_count", 0),
+        "scope_mode": (scope_info or {}).get("scope_mode", ""),
         "audit_summary": audit_summary,
         "models": verified_models,
         "warnings": warns,

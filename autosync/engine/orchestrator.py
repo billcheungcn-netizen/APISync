@@ -4,7 +4,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 
-from ..adapters.doc_feed import refresh_upstream_doc_feed
+from ..adapters.doc_feed import (
+    collect_upstream_group_models,
+    load_feed_meta,
+    refresh_upstream_doc_feed,
+)
 from ..clients.http_base import RemoteError
 from ..clients.local_newapi import MENU, PRICES
 from ..clients.upstream_api import Upstream
@@ -472,9 +476,47 @@ def execute(
                             )
                         else:
                             source = f.result()
-                            doc_sync = refresh_upstream_doc_feed(
-                                folder, db, vault, cfg, code, dry=dry, force=force
-                            )
+                            feed_meta = load_feed_meta(folder, code)
+                            scope_info = None
+                            allowed_model_groups = None
+                            if (
+                                feed_meta
+                                and feed_meta["auto_sync"]
+                                and feed_meta["source_url"]
+                            ):
+                                try:
+                                    scope_info = collect_upstream_group_models(
+                                        u, db, vault, parsed_api=source.api
+                                    )
+                                    allowed_model_groups = scope_info["model_groups"]
+                                except Exception as scope_exc:  # noqa: BLE001
+                                    report["warnings"].append(
+                                        f"AI 文档巡检跳过（无法获取上游分组模型清单：{type(scope_exc).__name__}），已沿用上一版文档价"
+                                    )
+                                    scope_info = None
+                            if (
+                                feed_meta
+                                and feed_meta["auto_sync"]
+                                and feed_meta["source_url"]
+                                and allowed_model_groups is None
+                            ):
+                                doc_sync = {
+                                    "status": "failed",
+                                    "models": dict(feed_meta["models"]),
+                                    "warnings": [],
+                                }
+                            else:
+                                doc_sync = refresh_upstream_doc_feed(
+                                    folder,
+                                    db,
+                                    vault,
+                                    cfg,
+                                    code,
+                                    dry=dry,
+                                    force=force,
+                                    allowed_model_groups=allowed_model_groups,
+                                    scope_info=scope_info,
+                                )
                             for w in doc_sync.get("warnings") or []:
                                 if w not in report["warnings"]:
                                     report["warnings"].append(w)

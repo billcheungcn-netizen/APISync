@@ -1056,7 +1056,7 @@ dialog::backdrop {
 }
 
 dialog.doc-modal-wide {
-  max-width: 820px;
+  max-width: 920px;
 }
 
 .doc-preview-wrap {
@@ -1065,6 +1065,26 @@ dialog.doc-modal-wide {
   border: 1px solid var(--border);
   border-radius: 10px;
   margin-top: 8px;
+}
+
+.doc-group-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.doc-issue-hint {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--danger);
+  max-width: 220px;
+}
+
+.doc-scope-note {
+  margin-top: 4px;
+  font-size: 12px;
+  opacity: 0.9;
 }
 
 .doc-excerpt {
