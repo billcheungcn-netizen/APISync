@@ -1090,6 +1090,18 @@ dialog.doc-modal-wide {
   margin-bottom: 12px;
 }
 
+.doc-model-picker-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.doc-model-picker-row select,
+.doc-model-picker-row input {
+  flex: 1;
+  min-width: 0;
+}
+
 /* 手机端响应式适配 */
 @media (max-width: 720px) {
   .topbar {

@@ -2013,17 +2013,36 @@ function renderDocFeed(up, docAi) {
   `;
 }
 
+const AI_PREFERRED_MODELS = [
+  "gpt-4o-mini",
+  "gpt-4.1-mini",
+  "gemini-2.5-flash",
+  "gemini-2.0-flash",
+  "deepseek-chat",
+];
+
+function pickDefaultAiModel(models, currentModel) {
+  if (currentModel && models.includes(currentModel)) return currentModel;
+  for (const pref of AI_PREFERRED_MODELS) {
+    const hit = models.find((m) => m.toLowerCase() === pref || m.toLowerCase().endsWith("-" + pref));
+    if (hit) return hit;
+  }
+  return models[0] || currentModel || "";
+}
+
 function openDocAiModal() {
   const curAi = (dashboardData && dashboardData.doc_ai) || {};
+  let loadedModels = [];
+
   openModal(
     "配置 AI 文档抓取中转站（AES-256-GCM 加密）",
     "💾 加密保存 AI 配置",
     async () => {
       const base = urlInp.value.trim();
-      const model = modelInp.value.trim();
+      const model = (modelSel.value || manualModelInp.value || "").trim();
       const key = keyInp.value.trim();
       if (!base) throw new Error("请填写 OpenAI 兼容中转站 HTTPS 地址");
-      if (!model) throw new Error("请填写模型名称");
+      if (!model) throw new Error("请先点击「🔄 获取可用模型」选择一个模型（或展开手填）");
       await api("/api/doc-ai/save", {
         method: "POST",
         body: JSON.stringify({
@@ -2051,17 +2070,142 @@ function openDocAiModal() {
     }
   );
   $("modalRemoveBtn").textContent = "清除已存凭据";
-  addModalNote("填写任意 OpenAI 兼容的公网 HTTPS 中转站（可直接填你自己的主站地址），推荐选用便宜且快的模型（如 gpt-4o-mini / deepseek-chat / gemini-2.5-flash）。文档未变动时定时巡检 0 调用。");
+  addModalNote("先填入中转站地址与 API Key，再点击「🔄 获取可用模型」直接下拉选择（推荐便宜快速的对话模型）；文档未变动时定时巡检 0 调用。");
+
   const urlInp = addModalField("AI 中转站地址（公网 HTTPS 域名，自动兼容末尾 /v1）", curAi.base_url || "", null, "url");
   urlInp.placeholder = "https://api.example.com";
-  const modelInp = addModalField("调用模型名", curAi.model || "gpt-4o-mini");
-  modelInp.placeholder = "gpt-4o-mini";
+
   const keyPlaceholder = curAi.key_set
     ? `当前已配置 (${curAi.key_source === "env" ? "环境变量 DOC_AI_API_KEY" : "密库 " + (curAi.key_fingerprint || "")})，留空保持不变`
     : "输入中转站 API Key（例如 sk-...）";
   const keyInp = addModalField("中转站 API Key（AES-256-GCM 加密存库）", "", null, "password");
   keyInp.placeholder = keyPlaceholder;
   keyInp.required = !curAi.key_set;
+
+  // 模型获取与选择区
+  const modelWrap = document.createElement("div");
+  modelWrap.className = "field";
+  const modelHead = document.createElement("div");
+  modelHead.className = "doc-file-row";
+  const modelLbl = document.createElement("label");
+  modelLbl.textContent = "调用模型";
+  const fetchModelsBtn = document.createElement("button");
+  fetchModelsBtn.type = "button";
+  fetchModelsBtn.className = "btn btn-primary btn-xs";
+  fetchModelsBtn.textContent = "🔄 获取可用模型";
+  modelHead.append(modelLbl, fetchModelsBtn);
+
+  const filterInp = document.createElement("input");
+  filterInp.type = "search";
+  filterInp.placeholder = "筛选模型名（如 flash / mini / deepseek）...";
+  filterInp.className = "hidden mb-8";
+
+  const modelSel = document.createElement("select");
+  const initModel = curAi.model || "";
+  if (initModel) {
+    const opt = document.createElement("option");
+    opt.value = initModel;
+    opt.textContent = `${initModel}（当前已配置，点击上方按钮可重新拉取）`;
+    opt.selected = true;
+    modelSel.appendChild(opt);
+  } else {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "请先填好中转站地址和 Key，再点右上角「获取可用模型」";
+    modelSel.appendChild(opt);
+  }
+
+  const manualDetails = document.createElement("details");
+  manualDetails.className = "mt-6";
+  const manualSum = document.createElement("summary");
+  manualSum.className = "hint";
+  manualSum.textContent = "中转站未开放 /v1/models？点此手动填写模型名";
+  const manualModelInp = document.createElement("input");
+  manualModelInp.type = "text";
+  manualModelInp.className = "mt-6";
+  manualModelInp.placeholder = "手动输入模型名（留空则使用上方下拉选中项）";
+  manualModelInp.addEventListener("input", () => {
+    const v = manualModelInp.value.trim();
+    if (v) {
+      let existing = [...modelSel.options].find((o) => o.value === v);
+      if (!existing) {
+        existing = document.createElement("option");
+        existing.value = v;
+        existing.textContent = v + "（手动输入）";
+        modelSel.prepend(existing);
+      }
+      modelSel.value = v;
+    }
+  });
+  manualDetails.append(manualSum, manualModelInp);
+
+  const modelHint = document.createElement("div");
+  modelHint.className = "hint mt-6";
+  modelHint.textContent = "拉取到的模型列表仅来自当前中转站该 Key 的 /v1/models 实时权限。";
+
+  modelWrap.append(modelHead, filterInp, modelSel, modelHint, manualDetails);
+  $("modalFields").appendChild(modelWrap);
+
+  function renderModelOptions(list, preferred) {
+    const kw = (filterInp.value || "").trim().toLowerCase();
+    const filtered = kw ? list.filter((m) => m.toLowerCase().includes(kw)) : list;
+    const prevSel = preferred || modelSel.value;
+    modelSel.innerHTML = "";
+    if (!filtered.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "无匹配模型，请清空筛选词";
+      modelSel.appendChild(opt);
+      return;
+    }
+    const chosen = filtered.includes(prevSel) ? prevSel : pickDefaultAiModel(filtered, initModel);
+    for (const m of filtered) {
+      const opt = document.createElement("option");
+      opt.value = m;
+      opt.textContent = m;
+      if (m === chosen) opt.selected = true;
+      modelSel.appendChild(opt);
+    }
+  }
+
+  filterInp.addEventListener("input", () => {
+    if (loadedModels.length) renderModelOptions(loadedModels, modelSel.value);
+  });
+
+  fetchModelsBtn.addEventListener("click", async () => {
+    $("modalError").textContent = "";
+    const base = urlInp.value.trim();
+    const key = keyInp.value.trim();
+    if (!base) {
+      $("modalError").textContent = "请先填写中转站 HTTPS 地址";
+      return;
+    }
+    if (!key && !curAi.key_set) {
+      $("modalError").textContent = "请先填写中转站 API Key";
+      return;
+    }
+    fetchModelsBtn.disabled = true;
+    fetchModelsBtn.textContent = "拉取中...";
+    try {
+      const res = await api("/api/doc-ai/models", {
+        method: "POST",
+        body: JSON.stringify({ base_url: base, api_key: key }),
+      });
+      loadedModels = res.models || [];
+      if (res.base_url) urlInp.value = res.base_url;
+      filterInp.classList.toggle("hidden", loadedModels.length < 8);
+      filterInp.value = "";
+      const best = pickDefaultAiModel(loadedModels, initModel);
+      renderModelOptions(loadedModels, best);
+      modelHint.textContent = `已从 ${res.base_url} 获取 ${loadedModels.length} 个可用模型，已默认选中 ${modelSel.value}`;
+      toast(`获取成功：共 ${loadedModels.length} 个可用模型`, "ok");
+    } catch (err) {
+      $("modalError").textContent = err.message;
+    } finally {
+      fetchModelsBtn.disabled = false;
+      fetchModelsBtn.textContent = "🔄 获取可用模型";
+    }
+  });
 }
 
 async function toggleDocAutoSyncAction() {
@@ -2195,9 +2339,65 @@ function openDocFeedModal() {
     return { wrap: f, inp };
   };
   const aiUrlF = mkInlineField("中转站 HTTPS 地址", "url", curAi.base_url || "", "https://api.example.com");
-  const aiModelF = mkInlineField("AI 模型名", "text", curAi.model || "gpt-4o-mini", "gpt-4o-mini");
   const aiKeyF = mkInlineField("中转站 API Key", "password", "", curAi.key_set ? "已加密保存，留空复用" : "sk-...");
-  aiGrid.append(aiUrlF.wrap, aiModelF.wrap, aiKeyF.wrap);
+  const aiModelWrap = document.createElement("div");
+  aiModelWrap.className = "field";
+  const aiModelLbl = document.createElement("label");
+  aiModelLbl.textContent = "调用模型";
+  const aiModelRow = document.createElement("div");
+  aiModelRow.className = "doc-model-picker-row";
+  const aiModelSel = document.createElement("select");
+  const initInlineModel = curAi.model || "gpt-4o-mini";
+  const initInlineOpt = document.createElement("option");
+  initInlineOpt.value = initInlineModel;
+  initInlineOpt.textContent = initInlineModel;
+  initInlineOpt.selected = true;
+  aiModelSel.appendChild(initInlineOpt);
+  const aiFetchBtn = document.createElement("button");
+  aiFetchBtn.type = "button";
+  aiFetchBtn.className = "btn btn-ghost btn-xs flex-shrink-0";
+  aiFetchBtn.textContent = "🔄 获取";
+  aiFetchBtn.addEventListener("click", async () => {
+    $("modalError").textContent = "";
+    const base = aiUrlF.inp.value.trim();
+    const key = aiKeyF.inp.value.trim();
+    if (!base) {
+      $("modalError").textContent = "请先填写中转站 HTTPS 地址";
+      return;
+    }
+    if (!key && !curAi.key_set) {
+      $("modalError").textContent = "请先填写中转站 API Key";
+      return;
+    }
+    aiFetchBtn.disabled = true;
+    aiFetchBtn.textContent = "拉取中...";
+    try {
+      const res = await api("/api/doc-ai/models", {
+        method: "POST",
+        body: JSON.stringify({ base_url: base, api_key: key }),
+      });
+      const list = res.models || [];
+      if (res.base_url) aiUrlF.inp.value = res.base_url;
+      const best = pickDefaultAiModel(list, aiModelSel.value || curAi.model);
+      aiModelSel.innerHTML = "";
+      for (const m of list) {
+        const o = document.createElement("option");
+        o.value = m;
+        o.textContent = m;
+        if (m === best) o.selected = true;
+        aiModelSel.appendChild(o);
+      }
+      toast(`已获取 ${list.length} 个可用模型`, "ok");
+    } catch (err) {
+      $("modalError").textContent = err.message;
+    } finally {
+      aiFetchBtn.disabled = false;
+      aiFetchBtn.textContent = "🔄 获取";
+    }
+  });
+  aiModelRow.append(aiModelSel, aiFetchBtn);
+  aiModelWrap.append(aiModelLbl, aiModelRow);
+  aiGrid.append(aiUrlF.wrap, aiKeyF.wrap, aiModelWrap);
   const saveAiLbl = document.createElement("label");
   saveAiLbl.className = "check-row mt-6";
   const saveAiChk = document.createElement("input");
@@ -2328,7 +2528,7 @@ function openDocFeedModal() {
       };
       if (isAi) {
         reqBody.ai_base_url = aiUrlF.inp.value.trim();
-        reqBody.ai_model = aiModelF.inp.value.trim();
+        reqBody.ai_model = aiModelSel.value.trim();
         reqBody.ai_api_key = aiKeyF.inp.value.trim();
         reqBody.save_ai_settings = saveAiChk.checked;
       }

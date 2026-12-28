@@ -1291,6 +1291,32 @@ def clear_doc_ai_settings(path, keyfile, data):
         return {"cleared": True, "doc_ai": status}
 
 
+def list_doc_ai_models(path, keyfile, data, fetcher=None):
+    path = Path(path).resolve()
+    check(isinstance(data, dict), "请求格式无效。")
+    cfg = load(path)
+    raw_url = str(data.get("base_url") or "").strip()
+    raw_key = str(data.get("api_key") or "").strip()
+    with closing(connect(path.parent)) as db:
+        v = Vault(db, keyfile)
+        try:
+            ai_base, _model, ai_key = doc_feed.resolve_doc_ai_credentials(
+                db,
+                v,
+                cfg,
+                override_base_url=raw_url,
+                override_api_key=raw_key,
+            )
+        except ValueError as exc:
+            raise Notice(str(exc)) from None
+    fn = fetcher or doc_feed.fetch_ai_models
+    try:
+        models = fn(ai_base, ai_key)
+    except Exception as exc:  # noqa: BLE001
+        raise Notice(str(exc)) from None
+    return {"base_url": ai_base, "models": models, "count": len(models)}
+
+
 def toggle_doc_feed_auto_sync(path, keyfile, data):
     path = Path(path).resolve()
     check(isinstance(data, dict), "请求格式无效。")

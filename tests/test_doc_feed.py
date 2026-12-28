@@ -357,6 +357,7 @@ class DocFeedIntegrationTests(Case):
         self.assertIn("openDocFeedModal", js)
         self.assertIn("openDocAiModal", js)
         self.assertIn("/api/doc-ai/save", js)
+        self.assertIn("/api/doc-ai/models", js)
         self.assertIn("/api/doc-feed/preview", js)
         self.assertIn("/api/doc-feed/apply", js)
         self.assertIn("/api/doc-feed/auto-sync", js)
@@ -394,6 +395,20 @@ class DocFeedIntegrationTests(Case):
                     "api_key": "",
                 },
             )
+
+        # 1.5) One-click fetch available models reuses saved vault key and normalizes URL
+        seen_fetch = []
+        listed = admin.list_doc_ai_models(
+            cfg_path,
+            self.key,
+            {"base_url": "https://relay.example.com/v1/models", "api_key": ""},
+            fetcher=lambda u, k: (seen_fetch.append((u, k)) or ["deepseek-chat", "gpt-4o-mini"]),
+        )
+        self.assertEqual(listed["base_url"], "https://relay.example.com")
+        self.assertEqual(listed["models"], ["deepseek-chat", "gpt-4o-mini"])
+        self.assertEqual(seen_fetch, [("https://relay.example.com", "sk-ai-demo-secret-key-9999")])
+        with self.assertRaises(ValueError):
+            doc_feed.fetch_ai_models("http://relay.example.com", "sk-test-12345678")
 
         # 2) Two-round AI extract + internal audit + 3rd-round program hard checks
         doc_text = (

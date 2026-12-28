@@ -26,6 +26,7 @@ from .admin import (
     discover,
     full_dashboard,
     get_full_config,
+    list_doc_ai_models,
     overview,
     preview_doc_feed,
     records,
@@ -498,6 +499,9 @@ def make_handler(
 
                 if req_path == "/api/doc-ai/clear":
                     return self.send(clear_doc_ai_settings(path, keyfile, data))
+
+                if req_path == "/api/doc-ai/models":
+                    return self.send(list_doc_ai_models(path, keyfile, data))
 
                 if req_path == "/api/doc-feed/preview":
                     return self.send(preview_doc_feed(path, data, keyfile=keyfile))

@@ -963,9 +963,9 @@ _AI_AUDIT_PROMPT = """你是一个严格的 API 定价审计员。你会收到�
 
 
 def normalize_ai_base_url(raw_url: str) -> str:
-    """规范化用户填入的 OpenAI 兼容中转站地址，自动去除末尾 /v1/chat/completions 或 /v1。"""
+    """规范化用户填入的 OpenAI 兼容中转站地址，自动去除末尾 /v1/chat/completions、/v1/models 或 /v1。"""
     s = str(raw_url or "").strip().rstrip("/")
-    for suffix in ("/v1/chat/completions", "/chat/completions", "/v1"):
+    for suffix in ("/v1/chat/completions", "/chat/completions", "/v1/models", "/models", "/v1"):
         if s.lower().endswith(suffix):
             s = s[: -len(suffix)].rstrip("/")
             break
@@ -973,6 +973,66 @@ def normalize_ai_base_url(raw_url: str) -> str:
     if s != "https://" + h:
         raise ValueError("AI 中转站地址必须是合法的公网 HTTPS 域名（如 https://api.example.com）")
     return s
+
+
+def fetch_ai_models(base_url: str, api_key: str) -> list[str]:
+    """SSRF-safe 调用中转站 GET /v1/models 获取该 API Key 可用的模型列表。"""
+    clean_base = normalize_ai_base_url(base_url)
+    key = str(api_key or "").strip()
+    if not key:
+        raise ValueError("请先填写中转站 API Key")
+    req = http.Request(
+        clean_base + "/v1/models",
+        headers={
+            "Authorization": "Bearer " + key,
+            "Accept": "application/json",
+            "User-Agent": "autosync-doc-ai/1",
+        },
+        method="GET",
+    )
+    deadline = time.monotonic() + 25
+    try:
+        with http.build_opener(
+            NoRedirect(), http.ProxyHandler({}), PublicHTTPS()
+        ).open(req, timeout=15) as res:
+            body = bytearray()
+            while True:
+                part = res.read1(65536)
+                if not part:
+                    break
+                body.extend(part)
+                if len(body) > 2_097_152 or time.monotonic() > deadline:
+                    raise RemoteError("模型列表响应超限或超时")
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise RemoteError(f"获取模型列表失败：HTTP {exc.code}（请检查中转站地址与 API Key）") from None
+    except RemoteError:
+        raise
+    except (OSError, ValueError):
+        raise RemoteError("连接中转站失败或被拒绝") from None
+
+    try:
+        obj = json.loads(body.decode("utf-8"))
+    except ValueError:
+        raise RemoteError("中转站 /v1/models 返回内容不是合法 JSON") from None
+    raw_list = obj.get("data") if isinstance(obj, dict) else (obj if isinstance(obj, list) else None)
+    if not isinstance(raw_list, list):
+        raise RemoteError("中转站 /v1/models 缺少 data 模型列表")
+    models: list[str] = []
+    seen: set[str] = set()
+    for item in raw_list:
+        mid = ""
+        if isinstance(item, dict):
+            mid = str(item.get("id") or item.get("name") or "").strip()
+        elif isinstance(item, str):
+            mid = item.strip()
+        if mid and len(mid) <= 128 and not any(c.isspace() for c in mid) and mid not in seen:
+            seen.add(mid)
+            models.append(mid)
+    if not models:
+        raise RemoteError("该 API Key 在 /v1/models 返回的可用模型为空")
+    models.sort(key=str.lower)
+    return models
 
 
 def _strip_json_fences(text: str) -> str:
