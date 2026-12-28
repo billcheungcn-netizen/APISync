@@ -2081,6 +2081,7 @@ function openDocFeedModal() {
     const isUrl = srcTypeSel.value === "url";
     urlFieldWrap.classList.toggle("hidden", !isUrl);
     textFieldWrap.classList.toggle("hidden", isUrl);
+    mergeChk.checked = !isUrl;
   }
   srcTypeSel.addEventListener("change", syncSrcVisibility);
   syncSrcVisibility();

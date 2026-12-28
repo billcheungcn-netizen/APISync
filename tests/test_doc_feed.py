@@ -113,6 +113,44 @@ class DocFeedUnitTests(unittest.TestCase):
             {"480p": 0.156, "720p": 0.195, "1080p": 0.26},
         )
 
+    def test_multi_variant_slash_rows_and_per_request_not_misread_as_per_second(self):
+        html = """
+        <table>
+          <tr><th>模型</th><th>参考定价</th></tr>
+          <tr><td>sd2.5-op-480p / 720p / 1080p</td><td>480p ¥3.25/次；720p ¥4.55/次；1080p ¥7.15/次</td></tr>
+          <tr><td>seedance-2.5-pro / seedance-2.5-v</td><td>pro ¥5.20/次；v ¥7.15/次</td></tr>
+          <tr><td>seedance-2.0-pro / fast-slow</td><td>pro ¥0.234/秒；fast-slow ¥0.156/秒</td></tr>
+          <tr><td>seedance-2.5-slow / -480p</td><td>480p ¥0.26/秒；720p ¥0.364/秒</td></tr>
+          <tr><td>seedance-2.0-933 / 720p-933</td><td>933 ¥3.64/次；720p-933 ¥3.90/次</td></tr>
+        </table>
+        """
+        plain, tables = doc_feed.extract_html_content(html)
+        res = doc_feed.parse_deterministic(plain, html_tables=tables)
+        self.assertEqual(res["unverified_count"], 0)
+        by_m = {x["model"]: x for x in res["items"]}
+
+        # Per-request resolution variants must stay per_request (NEVER per_second_res!)
+        for name, price in (
+            ("sd2.5-op-480p", 3.25),
+            ("sd2.5-op-720p", 4.55),
+            ("sd2.5-op-1080p", 7.15),
+            ("seedance-2.5-pro", 5.2),
+            ("seedance-2.5-v", 7.15),
+            ("seedance-2.0-933", 3.64),
+            ("seedance-2.0-720p-933", 3.9),
+        ):
+            self.assertEqual(by_m[name]["billing"], "per_request", name)
+            self.assertEqual(by_m[name]["entry"]["price"], price, name)
+
+        self.assertEqual(by_m["seedance-2.0-pro"]["billing"], "per_second")
+        self.assertEqual(by_m["seedance-2.0-pro"]["entry"]["price"], 0.234)
+        self.assertEqual(by_m["seedance-2.0-fast-slow"]["billing"], "per_second")
+        self.assertEqual(by_m["seedance-2.0-fast-slow"]["entry"]["price"], 0.156)
+        self.assertEqual(by_m["seedance-2.5-slow"]["billing"], "per_second_res")
+        self.assertEqual(by_m["seedance-2.5-slow"]["entry"]["tiers"], {"480p": 0.26, "720p": 0.364})
+        self.assertEqual(by_m["seedance-2.5-slow-480p"]["billing"], "per_second")
+        self.assertEqual(by_m["seedance-2.5-slow-480p"]["entry"]["price"], 0.26)
+
     def test_source_number_verification_and_security_guards(self):
         ok, issues = doc_feed.verify_item_against_source(
             "suno-v6-mini 价格 0.50元/次",

@@ -228,12 +228,14 @@ def verify_item_against_source(
     raw_item: dict[str, Any],
     source_nums: set[str] | None = None,
 ) -> tuple[bool, list[str]]:
-    """校验模型名和所有原始价格数字是否真实出现在文档原文中（防 AI 编造价格）。"""
+    """校验模型名和所有原始价格数字是否真实出现在文档原文中（防编造价格）。"""
     issues: list[str] = []
     if not raw_text:
         return False, ["缺少原文内容"]
     low_src = raw_text.lower()
-    if model_name.lower() not in low_src:
+    src_alias = str(raw_item.get("source_label") or "").strip().lower()
+    name_found = model_name.lower() in low_src or (bool(src_alias) and src_alias in low_src)
+    if not name_found:
         issues.append(f"原文未出现模型名 {model_name}")
     nums_in_src = source_nums if source_nums is not None else extract_source_number_set(raw_text)
     billing = raw_item.get("billing")
@@ -411,7 +413,7 @@ def format_entry_summary(entry: dict[str, Any], *, raw: bool = False) -> str:
 # -------------------------
 
 _RES_PRICE_RE = re.compile(
-    r"(360p|480p|540p|720p|768p|1080p|2k|4k)\s*[:：=]?\s*(?:([¥$￥])\s*([0-9]+(?:\.[0-9]+)?)(?![\-~～]\s*\d)\s*(?:元|美元|usd|rmb|cny)?\s*(?:/\s*(?:秒|s|sec|second)s?)?|([0-9]+(?:\.[0-9]+)?)(?![\-~～]\s*\d)\s*(?:元|美元|usd|rmb|cny)?\s*/\s*(?:秒|s|sec|second)s?)",
+    r"(360p|480p|540p|720p|768p|1080p|2k|4k)\s*[:：=]?\s*[¥$￥]?\s*([0-9]+(?:\.[0-9]+)?)(?![\-~～]\s*\d)\s*(?:元|美元|usd|rmb|cny)?\s*/\s*(?:秒|s|sec|second)s?(?![A-Za-z])",
     re.I,
 )
 _PER_SEC_RE = re.compile(
@@ -422,6 +424,9 @@ _PER_REQ_RE = re.compile(
     r"[¥$￥]?\s*([0-9]+(?:\.[0-9]+)?)(?![\-~～]\s*\d)\s*(?:元|美元|usd|rmb|cny)?\s*/\s*(?:次|张|首|条|个|req|request|image|img|song|call)",
     re.I,
 )
+_LABELED_SEG_RE = re.compile(
+    r"^([A-Za-z0-9][A-Za-z0-9._\-]{0,40})\s*[:：=\s]\s*(.+)$"
+)
 _IN_OUT_1M_RE = re.compile(
     r"(?:输入|入|input|in)\s*[:：=]?\s*[¥$￥]?\s*([0-9]+(?:\.[0-9]+)?)\D{1,20}(?:输出|出|output|out)\s*[:：=]?\s*[¥$￥]?\s*([0-9]+(?:\.[0-9]+)?)",
     re.I,
@@ -429,7 +434,7 @@ _IN_OUT_1M_RE = re.compile(
 _PLAIN_NUM_RE = re.compile(r"^[¥$￥]?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:元|美元|usd|rmb|cny)?$", re.I)
 
 _MODEL_HEADER_WORDS = ("model", "模型", "model_name", "模型名", "模型名称")
-_PRICE_HEADER_WORDS = ("price", "价格", "单价", "计费", "费用", "cost", "pricing", "收费")
+_PRICE_HEADER_WORDS = ("price", "价格", "定价", "单价", "计费", "费用", "cost", "pricing", "收费")
 _INPUT_HEADER_WORDS = ("输入", "input", "prompt", "model_ratio", "输入价", "输入倍率")
 _OUTPUT_HEADER_WORDS = ("输出", "output", "completion", "completion_ratio", "输出价", "补全倍率")
 _CATEGORY_HEADER_WORDS = ("类型", "分类", "模态", "category", "modality", "type")
@@ -519,15 +524,14 @@ def _parse_price_cell(
     txt = (price_text or "").strip()
     if not txt:
         return None
-    # 1) 多分辨率按秒（每档必须紧邻币种符号或 /秒 单位，避免把 4K + 14种 或 720p + 4-45秒 误判成价格）
+    # 1) 多分辨率按秒（每档必须明确带 /秒 单位，绝不把 /次 误判为按秒）
     res_matches = _RES_PRICE_RE.findall(txt)
     if res_matches and classify_model_modality(model_name, None) != "image":
         tiers: dict[str, float] = {}
-        for rk, _cur, rv_cur, rv_unit in res_matches:
-            rv = rv_cur or rv_unit
+        for rk, rv in res_matches:
             if is_valid_positive_number(rv):
                 tiers[rk.lower()] = float(rv)
-        if len(tiers) >= 2 or (len(tiers) == 1 and ("/" in txt or "秒" in txt or "sec" in txt.lower())):
+        if tiers:
             return {"category": "video", "billing": "per_second_res", "tiers": tiers}
     # 2) 输入/输出 per 1M
     m_io = _IN_OUT_1M_RE.search(txt)
@@ -567,6 +571,104 @@ def _parse_price_cell(
     return None
 
 
+def _expand_model_variants(raw_cell: str) -> list[tuple[str, str]]:
+    """
+    展开表格模型列中用 '/' 合并书写的多个变体模型，返回 [(完整模型名, 匹配短标签), ...]。
+    例如：
+      - "sd2.5-op-480p / 720p / 1080p" -> [("sd2.5-op-480p", "480p"), ("sd2.5-op-720p", "720p"), ("sd2.5-op-1080p", "1080p")]
+      - "seedance-2.5-pro / seedance-2.5-v" -> [("seedance-2.5-pro", "pro"), ("seedance-2.5-v", "v")]
+      - "seedance-2.5-slow / -480p" -> [("seedance-2.5-slow", "slow"), ("seedance-2.5-slow-480p", "480p")]
+      - "seedance-2.0-pro / fast-slow" -> [("seedance-2.0-pro", "pro"), ("seedance-2.0-fast-slow", "fast-slow")]
+    """
+    # 去掉中文括号补充说明
+    cleaned = re.sub(r"[（(][^）)]*[）)]", "", raw_cell or "").strip()
+    if "/" not in cleaned:
+        tok = cleaned.strip("`* ").split()[0] if cleaned.strip("`* ") else ""
+        return [(tok, tok)] if is_valid_model_name(tok) else []
+    parts = [p.strip("`* ") for p in cleaned.split("/") if p.strip("`* ")]
+    if not parts:
+        return []
+    first = parts[0].split()[0]
+    if not is_valid_model_name(first):
+        return []
+    # 如果第一段里含 '-'，取出最后一个 '-' 前的公共前缀
+    base_prefix = first.rsplit("-", 1)[0] if "-" in first else ""
+    first_suffix = first.rsplit("-", 1)[1] if "-" in first else first
+    out: list[tuple[str, str]] = [(first, first_suffix.lower())]
+    for p in parts[1:]:
+        tok = p.split()[0]
+        if not tok:
+            continue
+        if tok.startswith("-"):
+            cand = first + tok
+            label = tok.lstrip("-").lower()
+        elif base_prefix and tok.lower().startswith(base_prefix.lower() + "-"):
+            cand = tok
+            label = tok[len(base_prefix) + 1 :].lower()
+        elif base_prefix:
+            cand = base_prefix + "-" + tok
+            label = tok.lower()
+        else:
+            cand = tok
+            label = tok.lower()
+        if is_valid_model_name(cand) and all(x[0] != cand for x in out):
+            out.append((cand, label))
+    return out
+
+
+def _parse_variant_price_map(
+    variants: list[tuple[str, str]],
+    price_text: str,
+    cat_hint: str,
+    unit_hint: str,
+    raw_model_cell: str,
+) -> dict[str, dict[str, Any]]:
+    """当一行含多个变体且定价列含多个分号分段时，按标签精确拆分到各变体模型。"""
+    if len(variants) <= 1:
+        return {}
+    segs = [s.strip() for s in re.split(r"[;；\n]+", price_text or "") if s.strip()]
+    if len(segs) < 2:
+        return {}
+    seg_entries: list[tuple[str, str]] = []
+    for seg in segs:
+        m = _LABELED_SEG_RE.match(seg)
+        if not m:
+            continue
+        seg_entries.append((m.group(1).strip().lower(), m.group(2).strip()))
+    if len(seg_entries) < 2:
+        return {}
+
+    # 按标签长度降序匹配，避免短后缀（如 "933"）抢先命中更具体的变体（如 "720p-933"）
+    ordered_segs = sorted(seg_entries, key=lambda x: len(x[0]), reverse=True)
+    matched: dict[str, dict[str, Any]] = {}
+    for m_name, short_lbl in variants:
+        m_low = m_name.lower()
+        chosen = None
+        for seg_lbl, seg_price in ordered_segs:
+            if seg_lbl == short_lbl or m_low == seg_lbl:
+                chosen = seg_price
+                break
+        if chosen is None:
+            for seg_lbl, seg_price in ordered_segs:
+                if m_low.endswith("-" + seg_lbl):
+                    chosen = seg_price
+                    break
+        if chosen is not None:
+            p = _parse_price_cell(chosen, m_name, cat_hint, unit_hint)
+            if p is not None:
+                p["source_label"] = variants[0][0]
+                matched[m_name] = p
+    # 如果首个基础模型没直接匹配到独立标签，但所有分段本身构成分辨率按秒阶梯（如 seedance-2.5-slow / -480p），
+    # 让首个基础模型保留完整分辨率按秒价，其余按标签拆分。
+    first_name = variants[0][0]
+    if matched and first_name not in matched:
+        full_p = _parse_price_cell(price_text, first_name, cat_hint, unit_hint)
+        if full_p is not None and full_p.get("billing") == "per_second_res":
+            full_p["source_label"] = first_name
+            matched[first_name] = full_p
+    return matched
+
+
 def _parse_rows_to_models(rows: list[list[str]]) -> dict[str, dict[str, Any]]:
     if not rows:
         return {}
@@ -596,10 +698,6 @@ def _parse_rows_to_models(rows: list[list[str]]) -> dict[str, dict[str, Any]]:
             if any(w in h for w in _PRICE_HEADER_WORDS) and price_col is None:
                 price_col = idx
                 unit_hint = h
-        # 带表头但既无价格列也无输入/输出列的纯规格表，不强行从参数列猜价格
-        if price_col is None and (in_col is None or out_col is None):
-            # 仅当某行单元格本身显式含 /秒 /次 或 币种符号 时，按单单元格扫描（绝不跨列拼接）
-            pass
         data_rows = rows[1:]
     else:
         data_rows = rows
@@ -608,11 +706,11 @@ def _parse_rows_to_models(rows: list[list[str]]) -> dict[str, dict[str, Any]]:
     for r in data_rows:
         if len(r) < 2 or model_col >= len(r):
             continue
-        raw_m = r[model_col].strip().strip("`").strip("*")
-        # 单元格里如 "suno-v6-mini (音乐)" 取首个合法模型名 token
-        m_name = raw_m.split()[0] if raw_m else ""
-        if not is_valid_model_name(m_name):
+        raw_m_cell = r[model_col].strip()
+        variants = _expand_model_variants(raw_m_cell)
+        if not variants:
             continue
+        m_name = variants[0][0]
         cat_hint = r[cat_col].strip() if (cat_col is not None and cat_col < len(r)) else ""
         excerpt = " | ".join(c for c in r if c)[:220]
 
@@ -648,8 +746,22 @@ def _parse_rows_to_models(rows: list[list[str]]) -> dict[str, dict[str, Any]]:
                         "output_price_per_1m": float(m_out.group(1)),
                     }
         if parsed is None:
-            if price_col is not None and price_col < len(r):
-                parsed = _parse_price_cell(r[price_col], m_name, cat_hint, unit_hint)
+            price_txt = (
+                r[price_col]
+                if (price_col is not None and price_col < len(r))
+                else ""
+            )
+            if price_txt and len(variants) > 1:
+                v_map = _parse_variant_price_map(
+                    variants, price_txt, cat_hint, unit_hint, raw_m_cell
+                )
+                if v_map:
+                    for vm, vp in v_map.items():
+                        vp["excerpt"] = excerpt
+                        out[vm] = vp
+                    continue
+            if price_txt:
+                parsed = _parse_price_cell(price_txt, m_name, cat_hint, unit_hint)
             elif not has_header or price_col is None:
                 # 按单单元格从右往左扫描（常见价格在最末列），绝不跨列拼接以免把规格列拼成假价格
                 for i in range(len(r) - 1, -1, -1):
