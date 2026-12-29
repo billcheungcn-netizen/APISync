@@ -991,7 +991,7 @@ function buildOnboardingSteps(d) {
   const step7Badge = step7Done
     ? { cls: "b-ok", text: "全自动运行中" }
     : hasRealSync
-      ? { cls: "b-warn", text: "待开定时巡检" }
+      ? { cls: "b-warn", text: "待开自动同步" }
       : { cls: "b-warn", text: "待正式同步" };
 
   return [
@@ -1342,8 +1342,8 @@ function renderGroupsAndModels(up, curOv, forceGroups = false) {
   const gWrap = $("groupsTableWrap");
   const mWrap = $("modelsTableWrap");
   if (!up || !curOv) {
-    gWrap.innerHTML = `<div class="empty">请先新增并选择一个上游。</div>`;
-    mWrap.innerHTML = `<div class="empty">暂无受管模型。</div>`;
+    gWrap.innerHTML = `<div class="empty">请先添加并选择一个上游。</div>`;
+    mWrap.innerHTML = `<div class="empty">暂无已上架模型。</div>`;
     return;
   }
   const uCfg = getSelectedUpstreamCfg();
@@ -1659,17 +1659,40 @@ function renderLogsAndHistory(logs, history) {
     hBody.innerHTML = `<tr><td colspan="7" class="empty">暂无执行记录</td></tr>`;
     return;
   }
+  const WRITE_LABELS = {
+    GroupRatio: "分组倍率",
+    ModelRatio: "聊天输入价",
+    CompletionRatio: "聊天输出价",
+    ModelPrice: "按次价",
+    "billing_setting.billing_mode": "阶梯计费模式",
+    "billing_setting.billing_expr": "视频/阶梯价",
+    UserUsableGroups: "前台分组菜单",
+    channels: "渠道列表",
+    video_plugin: "视频插件",
+  };
+  const ERR_LABELS = {
+    RemoteError: "网络请求失败（请检查上游/主站地址或网络）",
+    TimeoutError: "连接超时",
+    ValueError: "配置或价格核对未通过",
+  };
   hBody.innerHTML = history.map((h) => {
     const modeLabel = h.billing
-      ? "账单对账"
-      : (h.dry_run ? "Dry-Run 预览" : (h.force ? "强制同步" : (TRIGGER_LABELS[h.trigger] || h.trigger)));
+      ? "实扣查账"
+      : (h.dry_run ? "试跑预览" : (h.force ? "强行同步" : (TRIGGER_LABELS[h.trigger] || h.trigger)));
     const stCls = h.status === "ok" ? "b-ok" : h.status === "failed" ? "b-err" : "b-warn";
     const stats = h.billing
       ? `异常 ${esc(h.anomalies ?? 0)} 项`
       : `${esc(h.unchanged)} / ${esc(h.group_ratio_changes)} / ${esc(h.model_price_changes)} / ${esc(h.channel_changes)} / ${esc(h.blocked)} / ${esc(h.pending_removals)}`;
+    const niceWrites = (h.writes || []).map((w) => {
+      if (WRITE_LABELS[w]) return WRITE_LABELS[w];
+      if (String(w).startsWith("Channel#")) return "渠道 #" + String(w).slice(8);
+      if (String(w).startsWith("channel:disable:")) return "停用渠道 " + String(w).slice(16);
+      return w;
+    });
+    const niceErr = h.error ? (ERR_LABELS[h.error] || h.error) : "";
     const notes = [
-      (h.writes || []).length ? "写入: " + h.writes.join(",") : "",
-      h.error ? "错误: " + h.error : "",
+      niceWrites.length ? "已更新: " + niceWrites.join("、") : "",
+      niceErr ? "失败原因: " + niceErr : "",
       ...(h.warnings || []),
     ].filter(Boolean).join("；") || "无";
     return `
@@ -1774,7 +1797,7 @@ function renderDiscoverPanel() {
   const chs = d.local_channels || [];
   if (chs.length) {
     const chips = chs.map((c) => {
-      const tagLabel = c.managed_by ? `受管:${c.managed_by}` : "手工保护";
+      const tagLabel = c.managed_by ? `自动托管:${c.managed_by}` : "手工渠道（不动）";
       const cls = c.managed_by ? (c.status === 1 ? "b-info" : "b-muted") : "b-ok";
       return `<span class="badge ${cls}">#${esc(c.id)} ${esc(c.name)} [${esc(c.group)}] (${esc(c.model_count)}模型 · ${esc(tagLabel)})</span>`;
     }).join(" ");
@@ -2034,21 +2057,21 @@ function openResolveBlockedModal(model) {
     const parts = [];
     if (det.api_billing_mode) parts.push(`计费模式: ${det.api_billing_mode}`);
     if (det.api_quota_type !== undefined && det.api_quota_type !== null) {
-      parts.push(det.api_quota_type === 1 ? `按次价: ${fmtNum(det.api_model_price)}` : `Token倍率: 输入=${fmtNum(det.api_model_ratio)}, 补全=${fmtNum(det.api_completion_ratio)}`);
+      parts.push(det.api_quota_type === 1 ? `按次价: ${fmtNum(det.api_model_price)}` : `按字数倍率: 输入=${fmtNum(det.api_model_ratio)}, 输出=${fmtNum(det.api_completion_ratio)}`);
     }
-    rawLines += `<div class="wizard-kv"><strong>上游接口原始返回：</strong>${esc(parts.join(" | "))}</div>`;
+    rawLines += `<div class="wizard-kv"><strong>上游接口返回的价格：</strong>${esc(parts.join(" | "))}</div>`;
   }
   if (hasTieredExpr) {
-    rawLines += `<div class="wizard-kv"><strong>上游原始阶梯表达式：</strong><code class="wizard-code">${esc(det.api_billing_expr)}</code></div>`;
+    rawLines += `<div class="wizard-kv"><strong>上游阶梯计费公式：</strong><code class="wizard-code">${esc(det.api_billing_expr)}</code></div>`;
   }
   const groupSummary = groups.length
-    ? groups.map((g) => `${g}(目标倍率 ×${fmtNum(targetRatios[g])})`).join("、")
-    : "请先执行一次预览以刷新所属分组详情";
+    ? groups.map((g) => `${g}(卖价倍率 ×${fmtNum(targetRatios[g])})`).join("、")
+    : "请先点一次「试跑预览」查看所属分组";
   step1.innerHTML = `
-    <div class="wizard-step-title">第 1 步：拦截原因诊断</div>
-    <div class="wizard-kv"><strong>拦截类型：</strong><span class="badge b-err">${esc(BLOCK_REASONS[statusCode] || statusCode)}</span></div>
-    <div class="wizard-kv"><strong>具体原因：</strong>${esc(reasonText)}</div>
-    <div class="wizard-kv"><strong>识别模态 / 所属分组：</strong>${esc(det.modality || "未知")} · ${esc(groupSummary)}</div>
+    <div class="wizard-step-title">第 1 步：为什么被拦下？</div>
+    <div class="wizard-kv"><strong>原因分类：</strong><span class="badge b-err">${esc(BLOCK_REASONS[statusCode] || statusCode)}</span></div>
+    <div class="wizard-kv"><strong>详细说明：</strong>${esc(reasonText)}</div>
+    <div class="wizard-kv"><strong>识别类型 / 所在分组：</strong>${esc(DOC_CAT_LABELS[det.modality] || det.modality || "未知")} · ${esc(groupSummary)}</div>
     ${rawLines}
   `;
   fieldsRoot.appendChild(step1);
@@ -2079,12 +2102,12 @@ function openResolveBlockedModal(model) {
   const paneManual = document.createElement("div");
   const pkWrap = document.createElement("div");
   pkWrap.className = "field";
-  pkWrap.innerHTML = `<label>核实后的计价方式</label>`;
+  pkWrap.innerHTML = `<label>这个模型怎么收费</label>`;
   const priceKindSel = document.createElement("select");
   [
-    ["model_price", "按次固定底价 (ModelPrice，写入主站后乘分组倍率)"],
-    ["token_ratio", "按 Token 倍率 (ModelRatio + CompletionRatio)"],
-    ["tiered_expr", "阶梯计费表达式 (tiered_expr，可直接核实采纳上游表达式)"],
+    ["model_price", "按次固定进价（主站卖价 = 进价 × 分组倍率）"],
+    ["token_ratio", "按字数计费（填输入倍率 + 输出倍率）"],
+    ["tiered_expr", "按秒 / 按清晰度阶梯公式（直接确认采纳上游公式）"],
   ].forEach(([v, t]) => priceKindSel.add(new Option(t, v)));
   priceKindSel.value = defaultPriceKind;
   pkWrap.appendChild(priceKindSel);
@@ -2092,12 +2115,12 @@ function openResolveBlockedModal(model) {
 
   const boxPrice = document.createElement("div");
   boxPrice.className = "field";
-  boxPrice.innerHTML = `<label>核实后的按次底价（写入 ModelPrice）</label>`;
+  boxPrice.innerHTML = `<label>核实过的按次进价</label>`;
   const priceInp = document.createElement("input");
   priceInp.type = "number";
   priceInp.step = "any";
   priceInp.min = "0.000001";
-  priceInp.placeholder = "例如 0.05（上游核实成本底价）";
+  priceInp.placeholder = "例如 0.05（上游真实进价）";
   if (Number(det.api_model_price) > 0) priceInp.value = String(det.api_model_price);
   boxPrice.appendChild(priceInp);
   paneManual.appendChild(boxPrice);
@@ -2106,7 +2129,7 @@ function openResolveBlockedModal(model) {
   boxRatio.className = "mini-grid-2 mb-8";
   const mrWrap = document.createElement("div");
   mrWrap.className = "field";
-  mrWrap.innerHTML = `<label>输入底倍率 (ModelRatio)</label>`;
+  mrWrap.innerHTML = `<label>输入价格倍率</label>`;
   const mrInp = document.createElement("input");
   mrInp.type = "number";
   mrInp.step = "any";
@@ -2116,7 +2139,7 @@ function openResolveBlockedModal(model) {
   mrWrap.appendChild(mrInp);
   const crWrap = document.createElement("div");
   crWrap.className = "field";
-  crWrap.innerHTML = `<label>输出补全倍率 (CompletionRatio)</label>`;
+  crWrap.innerHTML = `<label>输出价格倍率</label>`;
   const crInp = document.createElement("input");
   crInp.type = "number";
   crInp.step = "any";
@@ -2129,24 +2152,24 @@ function openResolveBlockedModal(model) {
 
   const boxExpr = document.createElement("div");
   boxExpr.className = "field";
-  boxExpr.innerHTML = `<label>已核实的阶梯计费表达式 (tiered_expr)</label>`;
+  boxExpr.innerHTML = `<label>核实过的按秒 / 阶梯计费公式</label>`;
   const exprTxt = document.createElement("textarea");
   exprTxt.className = "wizard-textarea";
-  exprTxt.placeholder = "请粘贴或核实上游的阶梯计费表达式";
+  exprTxt.placeholder = "粘贴或确认上游的阶梯计费公式";
   exprTxt.value = hasTieredExpr ? String(det.api_billing_expr) : "";
   boxExpr.appendChild(exprTxt);
   paneManual.appendChild(boxExpr);
 
   const modOptWrap = document.createElement("div");
   modOptWrap.className = "field";
-  modOptWrap.innerHTML = `<label>同时修正模型模态（可选）</label>`;
+  modOptWrap.innerHTML = `<label>顺便纠正模型类型（可选）</label>`;
   const modOptSel = document.createElement("select");
   [
     ["", "保持自动识别"],
-    ["text", "text（文本）"],
-    ["image", "image（图像）"],
-    ["audio", "audio（音频）"],
-    ["video", "video（视频）"],
+    ["text", "聊天模型"],
+    ["image", "画图模型"],
+    ["audio", "音乐 / 语音模型"],
+    ["video", "视频模型"],
   ].forEach(([v, t]) => modOptSel.add(new Option(t, v)));
   modOptWrap.appendChild(modOptSel);
   paneManual.appendChild(modOptWrap);
@@ -2156,16 +2179,16 @@ function openResolveBlockedModal(model) {
   paneManual.appendChild(calcPreview);
   step2.appendChild(paneManual);
 
-  // --- 方案 B: 修正模态 ---
+  // --- 方案 B: 修正类型 ---
   const paneMod = document.createElement("div");
   paneMod.className = "field";
-  paneMod.innerHTML = `<label>指定正确模态（将写入 model_modality_overrides 并按上游接口重解析）</label>`;
+  paneMod.innerHTML = `<label>这个模型实际属于哪类？</label>`;
   const modFixSel = document.createElement("select");
   [
-    ["text", "text — 文本对话模型"],
-    ["image", "image — 生图模型"],
-    ["audio", "audio — 音频/TTS 模型"],
-    ["video", "video — 视频模型"],
+    ["text", "聊天模型"],
+    ["image", "画图模型"],
+    ["audio", "音乐 / 语音模型"],
+    ["video", "视频模型"],
   ].forEach(([v, t]) => modFixSel.add(new Option(t, v)));
   modFixSel.value = ["text", "image", "audio", "video"].includes(det.modality) ? det.modality : "text";
   paneMod.appendChild(modFixSel);
@@ -2593,13 +2616,13 @@ async function toggleDocAutoSyncAction() {
   }
   const curOn = Boolean(feed && feed.auto_sync);
   if (curOn) {
-    if (!confirm(`确定关闭上游 ${curOv.code} 的「定时巡检 AI 自动跟进」吗？（已保存的文档价会保留）`)) return;
+    if (!confirm(`确定关闭上游 ${curOv.code} 的「自动跟进网页价」吗？（已保存的网页价会保留）`)) return;
     try {
       await api("/api/doc-feed/auto-sync", {
         method: "POST",
         body: JSON.stringify({ revision: configRevision, code: curOv.code, auto_sync: false }),
       });
-      toast("已关闭该上游定时 AI 文档跟进", "ok");
+      toast("已关闭自动跟进网页价", "ok");
       await fetchDashboard();
     } catch (err) {
       toast(err.message, "err");
@@ -2607,22 +2630,22 @@ async function toggleDocAutoSyncAction() {
     return;
   }
   if (!curAi.key_set) {
-    toast("请先点击「🤖 配置 AI 中转站」录入地址与 API Key", "warn");
+    toast("请先点「🤖 配置抓价 AI」填好中转站网址和 Key", "warn");
     openDocAiModal();
     return;
   }
   if (!feed || !feed.source_url) {
-    toast("请先在「📥 导入/解析文档价」中填入公开文档 HTTPS 网址并勾选开启定时 AI 自动跟进", "warn");
+    toast("请先点「📥 导入/抓取网页价目表」填入网页网址并勾选自动跟进", "warn");
     openDocFeedModal();
     return;
   }
-  if (!confirm(`确定为上游 ${curOv.code} 开启「定时巡检 AI 自动跟进」吗？\n文档网址：${feed.source_url}\n文档内容不变时 0 AI 调用；内容变动时将自动执行「AI 提取 → AI 内部复检 → 原文数字/单位硬核对 → 与 /api/pricing 交叉互验」。`)) return;
+  if (!confirm(`确定为上游 ${curOv.code} 开启「自动跟进网页价」吗？\n网页地址：${feed.source_url}\n网页内容没改时完全不调用 AI、不花钱；网页改价时会自动让 AI 抓价并双重核对。`)) return;
   try {
     await api("/api/doc-feed/auto-sync", {
       method: "POST",
       body: JSON.stringify({ revision: configRevision, code: curOv.code, auto_sync: true }),
     });
-    toast("已开启定时巡检 AI 自动跟进！", "ok");
+    toast("已开启自动跟进网页价！", "ok");
     await fetchDashboard();
   } catch (err) {
     toast(err.message, "err");
@@ -2696,8 +2719,8 @@ function openDocFeedModal() {
   const aiNote = document.createElement("div");
   aiNote.className = "hint mb-8";
   aiNote.textContent = curAi.key_set
-    ? `当前已加密配置中转站：${curAi.base_url} · 模型 ${curAi.model} (${curAi.key_fingerprint || curAi.key_source})，下方留空自动复用。`
-    : "首次使用请填入你的 OpenAI 兼容中转站地址、模型名与 API Key（勾选下方可 AES-256-GCM 加密保存供定时巡检复用）。";
+    ? `当前已保存抓价 AI：${curAi.base_url} · 模型 ${curAi.model || "未选"} (${curAi.key_fingerprint || curAi.key_source})，留空自动复用。`
+    : "首次使用请填入中转站网址与 API Key，再点右侧「获取模型」选一个模型（勾选下方可加密保存，以后自动复用）。";
   const aiGrid = document.createElement("div");
   aiGrid.className = "grid-3";
   const mkInlineField = (label, type, val, ph) => {
@@ -2778,14 +2801,14 @@ function openDocFeedModal() {
   saveAiChk.type = "checkbox";
   saveAiChk.checked = !curAi.key_set;
   const saveAiSpan = document.createElement("span");
-  saveAiSpan.textContent = "AES-256-GCM 加密保存中转站地址、模型与 Key（供定时巡检全自动复用）";
+  saveAiSpan.textContent = "加密保存中转站网址、模型和 Key（以后自动跟进网页价时直接复用）";
   saveAiLbl.append(saveAiChk, saveAiSpan);
   aiBox.append(aiNote, aiGrid, saveAiLbl);
   $("modalFields").appendChild(aiBox);
 
-  const srcTypeSel = addModalField("导入来源", (curFeed && curFeed.source_url) ? "url" : "text", [
-    ["text", "直接粘贴文档文本 / 表格 / CSV / Markdown / JSON（兼容登录页/飞书）"],
-    ["url", "抓取公开文档 HTTPS 网址（支持定时巡检 AI 自动跟进）"],
+  const srcTypeSel = addModalField("怎么导入价目表", (curFeed && curFeed.source_url) ? "url" : "text", [
+    ["text", "直接粘贴文字或表格（适合需要登录才能看的网页 / 飞书 / Excel）"],
+    ["url", "直接抓公开网页网址（支持以后自动跟进改价）"],
   ]);
 
   const urlInp = addModalField("公开文档 HTTPS 网址", (curFeed && curFeed.source_url) || "", null, "url");
@@ -2956,10 +2979,10 @@ function openDocFeedModal() {
               <th>选</th>
               <th>模型名</th>
               <th>所属分组</th>
-              <th>模态 · 计费</th>
-              <th>文档原价</th>
-              <th>入库底价</th>
-              <th>复检状态</th>
+              <th>类型 · 收费方式</th>
+              <th>网页原价</th>
+              <th>核准进价</th>
+              <th>核对结果</th>
             </tr>
           </thead>
           <tbody>
@@ -3298,16 +3321,16 @@ document.addEventListener("click", async (e) => {
   } else if (act === "sync-dry") {
     await triggerSync(true, false, false);
   } else if (act === "sync-real") {
-    if (confirm("确定执行正式同步并写入主站吗？")) {
+    if (confirm("确定正式同步并写入主站吗？")) {
       await triggerSync(false, false, false);
     }
   } else if (act === "sync-force") {
-    if (confirm("⚠️ 强制同步 (--force) 会忽略单轮/累计涨跌熔断和下架比例熔断，但绝不绕过外部隔离、底价、计费类型和止损隔离检查！确定继续吗？")) {
+    if (confirm("⚠️ 强行同步会跳过「价格暴涨暴跌」和大比例下架拦截，但仍会严格检查最低卖价底线、亏本停售名单和外部渠道防冲突！确定继续吗？")) {
       await triggerSync(false, true, false);
     }
   } else if (act === "run-billing") {
     const u = getSelectedUpstreamOverview();
-    if (!u || !u.auto_disable_on_severe_loss || confirm("该上游已开启自动止损，本次对账如发现确认亏损将自动下架！确认执行对账？")) {
+    if (!u || !u.auto_disable_on_severe_loss || confirm("这家上游开启了「亏本自动停售」，这次查账一旦发现确认亏本会自动下架！确定马上查账吗？")) {
       await triggerSync(false, false, true);
     }
   } else if (act === "toggle-sched") {
@@ -3347,10 +3370,10 @@ document.addEventListener("click", async (e) => {
       renderUpstreamSpecificConfig();
     }
   } else if (act === "reset-miss-all") {
-    if (!confirm("确定清空当前上游的全部下架防抖缺失计数吗？")) return;
+    if (!confirm("确定把当前上游所有「临时失联观察」次数清零吗？")) return;
     try {
       await api("/api/state/reset-miss", { method: "POST", body: JSON.stringify({ code: selectedCode, clear_all: true }) });
-      toast("已清空缺失计数", "ok");
+      toast("已清零观察计数", "ok");
       await fetchDashboard();
     } catch (err) {
       toast(err.message, "err");
@@ -3361,25 +3384,25 @@ document.addEventListener("click", async (e) => {
         method: "POST",
         body: JSON.stringify({ code: btn.dataset.code, group: btn.dataset.group, model: btn.dataset.model, clear_all: false }),
       });
-      toast("已重置该项防抖计数", "ok");
+      toast("已清零这一项的观察次数", "ok");
       await fetchDashboard();
     } catch (err) {
       toast(err.message, "err");
     }
   } else if (act === "release-loss") {
-    if (!confirm(`确定人工解除 [${btn.dataset.group} / ${btn.dataset.model}] 的止损隔离吗？下次同步将重新审查该模型。`)) return;
+    if (!confirm(`确定把 [${btn.dataset.group} / ${btn.dataset.model}] 从「亏损停售名单」移出吗？下次同步会重新检查并上架。`)) return;
     try {
       await api("/release", {
         method: "POST",
         body: JSON.stringify({ code: selectedCode, revision: configRevision, id: Number(btn.dataset.id), confirmed: true }),
       });
-      toast("已解除止损隔离", "ok");
+      toast("已移出亏损停售名单", "ok");
       await refreshAll(true);
     } catch (err) {
       toast(err.message, "err");
     }
   } else if (act === "rollback-snap") {
-    if (!confirm(`确定对快照 #${btn.dataset.id}（${btn.dataset.opt}）执行受管键级回滚吗？仅回滚归属与现值未变的受管键。`)) return;
+    if (!confirm(`确定一键撤回备份 #${btn.dataset.id}（${btn.dataset.opt}）的改价吗？只会恢复系统自动改过的项，绝不动你手工改的价格。`)) return;
     try {
       await api("/api/rollback", {
         method: "POST",
