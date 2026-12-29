@@ -1122,6 +1122,170 @@ dialog.doc-modal-wide {
   min-width: 0;
 }
 
+/* 开箱引导卡片（严格零内联样式） */
+.ob-card {
+  border-color: #c7d2fe;
+  background: linear-gradient(180deg, #fafbff 0%, #ffffff 48%);
+}
+
+.ob-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.ob-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.ob-progress {
+  flex: 1;
+  height: 8px;
+  border: none;
+  border-radius: 999px;
+  overflow: hidden;
+  appearance: none;
+  background: #e2e8f0;
+}
+
+.ob-progress::-webkit-progress-bar {
+  background: #e2e8f0;
+  border-radius: 999px;
+}
+
+.ob-progress::-webkit-progress-value {
+  background: var(--primary);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.ob-progress::-moz-progress-bar {
+  background: var(--primary);
+  border-radius: 999px;
+}
+
+.ob-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ob-step {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.ob-step.is-current {
+  border-color: #818cf8;
+  box-shadow: 0 2px 10px rgba(79, 70, 229, 0.08);
+}
+
+.ob-step.is-done {
+  background: #f8fafc;
+}
+
+.ob-step-head {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.ob-step-head:hover {
+  background: #f8fafc;
+}
+
+.ob-step-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.ob-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.ob-step.is-current .ob-num {
+  background: var(--primary);
+  color: #fff;
+}
+
+.ob-step.is-done .ob-num {
+  background: var(--success-soft);
+  color: #15803d;
+}
+
+.ob-step-title {
+  font-weight: 600;
+}
+
+.ob-step-meta {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ob-step-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ob-caret {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ob-step-body {
+  padding: 0 12px 12px 43px;
+  border-top: 1px dashed #e2e8f0;
+  padding-top: 10px;
+}
+
+.ob-step-desc {
+  font-size: 12.5px;
+  color: #334155;
+  line-height: 1.55;
+  margin-bottom: 10px;
+}
+
+.ob-step-tip {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+
 /* 手机端响应式适配 */
 @media (max-width: 720px) {
   .topbar {

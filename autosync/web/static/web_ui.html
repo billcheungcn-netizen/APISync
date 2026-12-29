@@ -38,6 +38,7 @@
       <span id="nextRunLabel">下次巡检: --</span>
       <span>|</span>
       <span id="lastRunLabel">上次运行: 暂无</span>
+      <button class="btn btn-ghost btn-sm" type="button" id="btnToggleGuide" data-action="toggle-guide">🧭 开箱引导</button>
       <button class="btn btn-ghost btn-sm" type="button" data-action="refresh-all">刷新</button>
       <button class="btn btn-ghost btn-sm" type="button" data-action="logout">退出登录</button>
     </div>
@@ -73,6 +74,8 @@
 
     <!-- TAB 1: 总览与操作 -->
     <section id="tab-overview">
+      <div class="card ob-card hidden" id="onboardingCard"></div>
+
       <div class="card">
         <div class="card-head">
           <div>

@@ -11,6 +11,37 @@ let isDirty = false;
 let pollTimer = null;
 let activeTab = "overview";
 let modalHandler = null;
+let obForceOpen = false;
+let obExpandedStepId = null;
+
+const OB_STORAGE_KEY = "apisync_onboarding_v1";
+
+function loadObState() {
+  try {
+    const raw = localStorage.getItem(OB_STORAGE_KEY);
+    if (!raw) return { dismissed: false, markupConfirmed: {}, docSkipped: {} };
+    const parsed = JSON.parse(raw);
+    return {
+      dismissed: Boolean(parsed && parsed.dismissed),
+      markupConfirmed: (parsed && typeof parsed.markupConfirmed === "object" && parsed.markupConfirmed) || {},
+      docSkipped: (parsed && typeof parsed.docSkipped === "object" && parsed.docSkipped) || {},
+    };
+  } catch {
+    return { dismissed: false, markupConfirmed: {}, docSkipped: {} };
+  }
+}
+
+function saveObState(st) {
+  try {
+    localStorage.setItem(OB_STORAGE_KEY, JSON.stringify(st));
+  } catch {}
+}
+
+function isPlaceholderUrl(url) {
+  const s = String(url || "").trim().toLowerCase();
+  if (!s) return true;
+  return /(?:^|\/\/|\.)(?:example\.(?:com|org|net)|yourdomain\.com)(?:[:/]|$)/.test(s);
+}
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -641,6 +672,11 @@ async function saveConfig() {
     configRevision = res.revision;
     renderConfigForm(res);
     clearDirty();
+    if (selectedCode) {
+      const obSt = loadObState();
+      obSt.markupConfirmed[selectedCode] = true;
+      saveObState(obSt);
+    }
     toast("配置已保存并立即生效！", "ok");
     await fetchDashboard();
     if (discoveredData) renderDiscoverPanel();
@@ -830,6 +866,9 @@ function renderDashboard(d) {
     remEl.innerHTML = "";
   }
 
+  // 开箱引导实时进度卡片（跟当前选中上游实时联动）
+  renderOnboardingGuide(d);
+
   // 最近一次运行完整明细
   renderLastRunDetails(up);
 
@@ -844,6 +883,336 @@ function renderDashboard(d) {
 
   // Tab 6: 实时日志与最近 30 次执行历史
   renderLogsAndHistory(d.logs || [], d.history || []);
+}
+
+function buildOnboardingSteps(d) {
+  const svc = (d && d.service) || {};
+  const ov = (d && d.overview) || {};
+  const users = ov.users || [];
+  const up = (d && d.upstream) || null;
+  const curOv = getSelectedUpstreamOverview();
+  const uCfg = getSelectedUpstreamCfg();
+  const tokenInfo = (d && d.token_info) || {};
+  const history = (d && d.history) || [];
+  const obSt = loadObState();
+  const code = (curOv && curOv.code) || "";
+
+  // Step 1: 主站连通性
+  const localUrl = (stateConfig && stateConfig.local_site && stateConfig.local_site.base_url) || "";
+  const localTokenOk = Boolean(tokenInfo.set);
+  const localUrlReal = Boolean(localUrl) && !isPlaceholderUrl(localUrl);
+  const discLocalErr = discoveredData && discoveredData.local_error;
+  const discLocalOk = Boolean(discoveredData && !discoveredData.local_error && discoveredData.has_admin_token);
+  const anyEverSynced = users.some((u) => u.active > 0) || Boolean(up && up.last_sync);
+  const step1Done = localTokenOk && (discLocalOk || (!discLocalErr && (localUrlReal || anyEverSynced)));
+  const step1Badge = !localTokenOk
+    ? { cls: "b-err", text: "缺主站令牌" }
+    : discLocalErr
+      ? { cls: "b-err", text: "连接异常" }
+      : discLocalOk
+        ? { cls: "b-ok", text: "已连通" }
+        : step1Done
+          ? { cls: "b-ok", text: "已配置" }
+          : { cls: "b-warn", text: "待核对域名" };
+
+  // Step 2: 上游线路
+  const hasUpstream = Boolean(curOv);
+  const upEnabled = Boolean(curOv && curOv.enabled);
+  const upRealUrl = Boolean(curOv && !isPlaceholderUrl(curOv.base_url));
+  const step2Done = hasUpstream && upEnabled && upRealUrl;
+  const step2Badge = !hasUpstream
+    ? { cls: "b-warn", text: "待新增" }
+    : !upRealUrl
+      ? { cls: "b-warn", text: "示例地址待改" }
+      : !upEnabled
+        ? { cls: "b-warn", text: "已暂停" }
+        : { cls: "b-ok", text: `已启用 (${code})` };
+
+  // Step 3: 上游凭据（系统令牌或分组 Key）
+  const isManual = !curOv || curOv.access_mode === "manual";
+  const savedKeyRows = (up && up.rows) ? up.rows.filter((r) => r.saved) : [];
+  const step3Done = Boolean(
+    step2Done && (isManual ? savedKeyRows.length > 0 : Boolean(curOv && curOv.access))
+  );
+  const step3Badge = !curOv
+    ? { cls: "b-muted", text: "需先添上游" }
+    : isManual
+      ? (savedKeyRows.length > 0
+          ? { cls: "b-ok", text: `已存 ${savedKeyRows.length} 组 Key` }
+          : { cls: "b-warn", text: "待录分组 Key" })
+      : (curOv.access
+          ? { cls: "b-ok", text: "已存系统令牌" }
+          : { cls: "b-warn", text: "待录系统令牌" });
+
+  // Step 4: 加价倍数与分组范围
+  const defMarkup = (uCfg && uCfg.default_markup) ?? (curOv && curOv.default_markup);
+  const grpMkCount = uCfg && uCfg.group_markups ? Object.keys(uCfg.group_markups).length : 0;
+  const exGrpCount = uCfg && uCfg.exclude_groups ? uCfg.exclude_groups.length : 0;
+  const markupSummary = defMarkup !== undefined && defMarkup !== null
+    ? `默认 ×${fmtNum(defMarkup)}${grpMkCount ? ` · 分组加价 ${grpMkCount} 项` : ""}${exGrpCount ? ` · 排除 ${exGrpCount} 组` : ""}`
+    : "尚未配置上游";
+  const step4Done = Boolean(
+    code && (obSt.markupConfirmed[code] || (up && up.last_sync))
+  );
+  const step4Badge = !code
+    ? { cls: "b-muted", text: "需先添上游" }
+    : step4Done
+      ? { cls: "b-ok", text: `已确认 (×${fmtNum(defMarkup)})` }
+      : { cls: "b-warn", text: "待确认加价" };
+
+  // Step 5: 外部文档查价（可选）
+  const feed = up && up.doc_feed;
+  const docActive = Boolean(feed && ((feed.count || 0) > 0 || feed.auto_sync));
+  const docSkipped = Boolean(code && obSt.docSkipped[code]);
+  const step5Done = docActive || docSkipped;
+  const step5Badge = docActive
+    ? { cls: "b-ok", text: feed.auto_sync ? `定时AI (${feed.count || 0}模型)` : `已生效 ${feed.count || 0} 模型` }
+    : docSkipped
+      ? { cls: "b-muted", text: "已跳过" }
+      : { cls: "b-info", text: "可选" };
+
+  // Step 6: 首次 Dry-Run 演练
+  const hasDryOk = Boolean(
+    code && (
+      history.some((h) => h.upstream_code === code && h.dry_run && (h.status === "ok" || h.status === "protected")) ||
+      (up && up.latest_run && up.latest_run.dry_run && (up.latest_run.status === "ok" || up.latest_run.status === "protected")) ||
+      (up && up.last_sync)
+    )
+  );
+  const step6Done = hasDryOk;
+  const step6Badge = step6Done
+    ? { cls: "b-ok", text: "已演练通过" }
+    : { cls: "b-warn", text: "待演练" };
+
+  // Step 7: 正式同步并开启定时巡检
+  const hasRealSync = Boolean(up && up.last_sync);
+  const schedRunning = !svc.scheduler_paused;
+  const step7Done = hasRealSync && schedRunning;
+  const step7Badge = step7Done
+    ? { cls: "b-ok", text: "全自动运行中" }
+    : hasRealSync
+      ? { cls: "b-warn", text: "待开定时巡检" }
+      : { cls: "b-warn", text: "待正式同步" };
+
+  return [
+    {
+      id: "local",
+      num: 1,
+      title: "核验主站 New API 连通",
+      meta: localUrl ? localUrl : "请配置主站 HTTPS 地址与 LOCAL_ACCESS_TOKEN",
+      done: step1Done,
+      badge: step1Badge,
+      desc: !localTokenOk
+        ? "当前未检测到环境变量 LOCAL_ACCESS_TOKEN，请先在 .env 中填入主站管理员系统令牌并重启容器，再点下方按钮检测连通性。"
+        : discLocalErr
+          ? `主站检测提示：${discLocalErr}。请检查主站域名、白名单及管理员令牌后重试。`
+          : "确认主站 New API 域名与管理员系统令牌可正常通信，不会改动任何主站数据。",
+      actions: `
+        <button class="btn btn-primary btn-sm" type="button" data-action="ob-check-local">🔎 检测主站连通</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-action="ob-goto-settings">⚙️ 查看主站设置</button>
+      `,
+    },
+    {
+      id: "upstream",
+      num: 2,
+      title: "添加上游中转站线路",
+      meta: curOv ? `${curOv.internal_name} (${curOv.code}) · ${curOv.base_url}` : "尚未添加上游线路",
+      done: step2Done,
+      badge: step2Badge,
+      desc: !hasUpstream
+        ? "新增你要同步的上游站点：填中性短代号（如 s1）、上游 HTTPS 地址与接入方式（无系统令牌选「手工录分组 Key」）。"
+        : !upRealUrl
+          ? "当前上游仍为示例占位地址，请点击「编辑上游」改成你的真实上游 HTTPS 域名。"
+          : !upEnabled
+            ? "当前上游处于暂停状态，请点「编辑上游」勾选「启用此上游参与同步」。"
+            : `已接入上游 ${curOv.internal_name}（${curOv.code}），可继续录入分组凭据或随时新增更多上游。`,
+      actions: hasUpstream
+        ? `
+          <button class="btn ${step2Done ? "btn-ghost" : "btn-primary"} btn-sm" type="button" data-action="open-edit-upstream" data-code="${esc(code)}">✏️ 编辑当前上游</button>
+          <button class="btn btn-ghost btn-sm" type="button" data-action="open-add-upstream">➕ 新增其他上游</button>
+        `
+        : `<button class="btn btn-primary btn-sm" type="button" data-action="open-add-upstream">➕ 新增上游</button>`,
+    },
+    {
+      id: "creds",
+      num: 3,
+      title: isManual ? "录入上游各分组 API Key" : "录入上游系统访问令牌",
+      meta: isManual
+        ? (savedKeyRows.length ? `已加密保存分组：${savedKeyRows.map((r) => r.group).join("、")}` : "手工模式需逐个录入打算上架分组的 sk- Key")
+        : (curOv && curOv.access ? "系统令牌已加密保存，将自动为各分组创建专属 Key" : "自动模式需先录入上游系统 Access Token"),
+      done: step3Done,
+      badge: step3Badge,
+      desc: isManual
+        ? "在「分组、渠道与改名」中先拉取上游分组清单，再为你要售卖的每个分组加密录入 sk- Key（系统会自动通过 /v1/models 校验分组归属）。"
+        : "录入上游系统 Access Token（AES-256-GCM 加密落库），系统即可自动建分组 Key 并在后续支持账单对账。",
+      actions: !curOv
+        ? `<button class="btn btn-ghost btn-sm" type="button" data-action="open-add-upstream">先新增上游</button>`
+        : isManual
+          ? `
+            <button class="btn btn-primary btn-sm" type="button" data-action="open-group-secret">🔑 录入分组 Key</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="ob-goto-channels">🔄 打开分组与渠道</button>
+          `
+          : `
+            <button class="btn btn-primary btn-sm" type="button" data-action="open-access-secret" data-code="${esc(code)}">🔐 录入系统令牌</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="ob-goto-channels">🔄 查看分组列表</button>
+          `,
+    },
+    {
+      id: "markup",
+      num: 4,
+      title: "设置加价倍数与分组范围",
+      meta: markupSummary,
+      done: step4Done,
+      badge: step4Badge,
+      desc: `定价核心步骤：核对默认加价倍数（如 1.5 表示在上游底价基础上加价 50%），按需为不同分组设置差异化加价或排除不想上架的分组。当前配置：${markupSummary}。`,
+      tip: "修改加价倍数后，记得点击页面底部「💾 保存全部配置」生效；若默认倍数已符合预期，也可直接点右侧确认。",
+      actions: !code
+        ? `<button class="btn btn-ghost btn-sm" type="button" data-action="open-add-upstream">先新增上游</button>`
+        : `
+          <button class="btn btn-primary btn-sm" type="button" data-action="ob-goto-pricing">💰 去调加价倍数</button>
+          ${step4Done ? "" : `<button class="btn btn-ghost btn-sm" type="button" data-action="ob-confirm-markup">✅ 确认当前加价</button>`}
+        `,
+    },
+    {
+      id: "doc",
+      num: 5,
+      title: "外部文档查价与 AI 跟进（可选）",
+      meta: docActive
+        ? `已生效 ${feed.count || 0} 个文档价模型${feed.auto_sync ? " · 定时 AI 跟进中" : ""}`
+        : docSkipped
+          ? "已选择仅使用上游实时 /api/pricing 接口定价"
+          : "仅当上游部分视频/音乐价只写在网页文档里时需要",
+      done: step5Done,
+      skipped: docSkipped && !docActive,
+      badge: step5Badge,
+      desc: "若上游标准 /api/pricing 已包含全部价格，可直接点「跳过」；若部分模型仅在网页文档标价，请先配好分组 Key，再配置 AI 中转站并按分组在架清单定向查价、开启定时自动跟进。",
+      actions: !code
+        ? `<button class="btn btn-ghost btn-sm" type="button" data-action="open-add-upstream">先新增上游</button>`
+        : `
+          <button class="btn btn-ghost btn-sm" type="button" data-action="open-doc-ai">🤖 配置 AI 中转站</button>
+          <button class="btn btn-primary btn-sm" type="button" data-action="open-doc-feed">📥 导入/解析文档价</button>
+          ${docActive
+            ? ""
+            : docSkipped
+              ? `<button class="btn btn-ghost btn-sm" type="button" data-action="ob-unskip-doc">↩ 取消跳过</button>`
+              : `<button class="btn btn-ghost btn-sm" type="button" data-action="ob-skip-doc">⏭️ 跳过（仅用接口价）</button>`}
+        `,
+    },
+    {
+      id: "dry",
+      num: 6,
+      title: "首次 Dry-Run 演练（零写入核对）",
+      meta: step6Done ? "已通过只读预览演练" : "正式写入主站前必做：核对分组倍率、底价、协议与拦截项",
+      done: step6Done,
+      badge: step6Badge,
+      desc: "Dry-Run 演练只读不写主站，执行后可在下方「最近一次运行完整明细」和「定价拦截告警」里逐项核对即将生成的渠道与价格。",
+      actions: `
+        <button class="btn btn-primary btn-sm" type="button" data-action="ob-run-dry" ${(!users.length || svc.running) ? "disabled" : ""}>🔍 立即预览 (Dry-Run)</button>
+      `,
+    },
+    {
+      id: "go_live",
+      num: 7,
+      title: "正式同步并开启定时巡检",
+      meta: step7Done
+        ? "已上线主站且定时巡检自动托管中"
+        : hasRealSync
+          ? "已完成正式同步，还差开启定时巡检自动跟进"
+          : "演练核对无误后写入主站，并恢复定时巡检",
+      done: step7Done,
+      badge: step7Badge,
+      desc: !hasRealSync
+        ? "点击「🚀 立即正式同步」将分组倍率、模型底价与渠道写入主站；验收无误后再点「▶ 恢复定时巡检」开启全自动托管。"
+        : !schedRunning
+          ? "已成功完成正式同步！现在点击「▶ 恢复定时巡检」，之后上游调价、上下架或文档改价都会自动跟进。"
+          : "全部开箱步骤已完成！上游渠道与定价已进入全自动巡检托管状态。",
+      tip: !isManual
+        ? "自动接入模式提醒：正式上线产生实际消费后，可到「⚖️ 对账与止损」核对一次真实账单，再决定是否开启自动止损。"
+        : "",
+      actions: `
+        ${!hasRealSync ? `<button class="btn btn-primary btn-sm" type="button" data-action="ob-run-real" ${(!users.length || svc.running) ? "disabled" : ""}>🚀 立即正式同步</button>` : ""}
+        ${!schedRunning ? `<button class="btn ${hasRealSync ? "btn-primary" : "btn-ghost"} btn-sm" type="button" data-action="toggle-sched">▶ 恢复定时巡检</button>` : ""}
+        ${step7Done ? `<button class="btn btn-ghost btn-sm" type="button" data-action="ob-dismiss">✅ 完成并收起引导</button>` : ""}
+      `,
+    },
+  ];
+}
+
+function renderOnboardingGuide(d) {
+  const card = $("onboardingCard");
+  const topBtn = $("btnToggleGuide");
+  if (!card || !d) return;
+
+  const steps = buildOnboardingSteps(d);
+  const doneCount = steps.filter((s) => s.done).length;
+  const totalCount = steps.length;
+  const allDone = doneCount === totalCount;
+  const obSt = loadObState();
+
+  if (topBtn) {
+    topBtn.textContent = allDone ? "🧭 开箱引导" : `🧭 开箱引导 (${doneCount}/${totalCount})`;
+  }
+
+  const shouldShow = obForceOpen || (!obSt.dismissed && !allDone);
+  card.classList.toggle("hidden", !shouldShow);
+  if (!shouldShow) return;
+
+  const firstPending = steps.find((s) => !s.done);
+  const curId = firstPending ? firstPending.id : null;
+  const expandedId = obExpandedStepId !== null ? obExpandedStepId : curId;
+  const curOv = getSelectedUpstreamOverview();
+  const upLabel = curOv ? `${curOv.internal_name} (${curOv.code})` : "尚未添加上游";
+
+  card.innerHTML = `
+    <div class="ob-head">
+      <div>
+        <h2 class="card-title">🧭 开箱上手引导 <span class="badge ${allDone ? "b-ok" : "b-info"}">${doneCount} / ${totalCount} 步</span></h2>
+        <p class="card-sub">当前引导对象：${esc(upLabel)} · 按顺序完成即可安全上线（点击任意步骤可展开详情）</p>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-ghost btn-xs" type="button" data-action="ob-dismiss">隐藏引导</button>
+      </div>
+    </div>
+    <div class="ob-progress-wrap">
+      <progress class="ob-progress" max="${totalCount}" value="${doneCount}"></progress>
+      <span class="text-sm fw-600 text-muted">${Math.round((doneCount / totalCount) * 100)}%</span>
+    </div>
+    <div class="ob-steps">
+      ${steps.map((s) => {
+        const isCurrent = s.id === curId;
+        const isExpanded = s.id === expandedId;
+        const cls = [
+          "ob-step",
+          s.done ? "is-done" : "",
+          isCurrent ? "is-current" : "",
+          s.skipped ? "is-skipped" : "",
+          isExpanded ? "is-expanded" : "",
+        ].filter(Boolean).join(" ");
+        return `
+          <div class="${cls}">
+            <button class="ob-step-head" type="button" data-action="ob-toggle-step" data-step="${esc(s.id)}">
+              <span class="ob-step-left">
+                <span class="ob-num">${s.done ? "✓" : esc(s.num)}</span>
+                <span class="ob-step-title">${esc(s.title)}</span>
+                <span class="ob-step-meta">${esc(s.meta)}</span>
+              </span>
+              <span class="ob-step-right">
+                <span class="badge ${esc(s.badge.cls)}">${esc(s.badge.text)}</span>
+                <span class="ob-caret">${isExpanded ? "▲" : "▼"}</span>
+              </span>
+            </button>
+            ${isExpanded ? `
+              <div class="ob-step-body">
+                <div class="ob-step-desc">${esc(s.desc)}</div>
+                ${s.tip ? `<div class="ob-step-tip">💡 ${esc(s.tip)}</div>` : ""}
+                <div class="btn-row">${s.actions}</div>
+              </div>
+            ` : ""}
+          </div>
+        `;
+      }).join("")}
+    </div>
+  `;
 }
 
 function renderLastRunDetails(up) {
@@ -1332,6 +1701,7 @@ async function discoverLive(silent = false) {
     const query = selectedCode ? "?code=" + encodeURIComponent(selectedCode) : "";
     discoveredData = await api("/api/discover" + query);
     renderDiscoverPanel();
+    if (dashboardData) renderOnboardingGuide(dashboardData);
     if (!silent) toast("已拉取最新主站渠道与实时分组倍率", "ok");
   } catch (err) {
     if (!silent) toast("拉取失败: " + err.message, "err");
@@ -2777,9 +3147,119 @@ document.addEventListener("click", async (e) => {
     if (isDirty) syncCurrentUpstreamFromDom(false);
     selectedCode = nextCode;
     discoveredData = null;
+    obExpandedStepId = null;
     renderUpstreamSpecificConfig();
     await fetchDashboard();
     if (activeTab === "channels") discoverLive(true);
+    return;
+  }
+
+  if (act === "toggle-guide") {
+    const obSt = loadObState();
+    const card = $("onboardingCard");
+    const isVisible = card && !card.classList.contains("hidden");
+    if (activeTab !== "overview") {
+      obForceOpen = true;
+      obSt.dismissed = false;
+      saveObState(obSt);
+      switchTab("overview");
+      if (dashboardData) renderOnboardingGuide(dashboardData);
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (isVisible) {
+      obForceOpen = false;
+      obSt.dismissed = true;
+      saveObState(obSt);
+      if (dashboardData) renderOnboardingGuide(dashboardData);
+    } else {
+      obForceOpen = true;
+      obSt.dismissed = false;
+      saveObState(obSt);
+      if (dashboardData) renderOnboardingGuide(dashboardData);
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    return;
+  } else if (act === "ob-dismiss") {
+    obForceOpen = false;
+    const obSt = loadObState();
+    obSt.dismissed = true;
+    saveObState(obSt);
+    if (dashboardData) renderOnboardingGuide(dashboardData);
+    toast("已收起开箱引导，随时可点顶栏「🧭 开箱引导」重新打开", "ok");
+    return;
+  } else if (act === "ob-toggle-step") {
+    const sid = btn.dataset.step || "";
+    if (!sid) return;
+    const steps = dashboardData ? buildOnboardingSteps(dashboardData) : [];
+    const curPending = steps.find((s) => !s.done);
+    const curExpanded = obExpandedStepId !== null ? obExpandedStepId : (curPending ? curPending.id : null);
+    obExpandedStepId = curExpanded === sid ? "" : sid;
+    if (dashboardData) renderOnboardingGuide(dashboardData);
+    return;
+  } else if (act === "ob-check-local") {
+    await discoverLive(false);
+    if (discoveredData && !discoveredData.local_error && discoveredData.has_admin_token) {
+      obExpandedStepId = null;
+      if (dashboardData) renderOnboardingGuide(dashboardData);
+    }
+    return;
+  } else if (act === "ob-goto-settings") {
+    switchTab("settings");
+    const el = $("cfg_local_url");
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.focus();
+    }
+    return;
+  } else if (act === "ob-goto-channels") {
+    switchTab("channels");
+    return;
+  } else if (act === "ob-goto-pricing") {
+    switchTab("pricing");
+    const el = $("cfg_up_default_markup");
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.focus();
+    }
+    return;
+  } else if (act === "ob-confirm-markup") {
+    if (!selectedCode) return;
+    const obSt = loadObState();
+    obSt.markupConfirmed[selectedCode] = true;
+    saveObState(obSt);
+    obExpandedStepId = null;
+    if (dashboardData) renderOnboardingGuide(dashboardData);
+    toast(`已确认上游 ${selectedCode} 的当前加价倍数设置`, "ok");
+    return;
+  } else if (act === "ob-skip-doc") {
+    if (!selectedCode) return;
+    const obSt = loadObState();
+    obSt.docSkipped[selectedCode] = true;
+    saveObState(obSt);
+    obExpandedStepId = null;
+    if (dashboardData) renderOnboardingGuide(dashboardData);
+    toast("已跳过外部文档查价（当前仅使用上游 /api/pricing 接口定价）", "ok");
+    return;
+  } else if (act === "ob-unskip-doc") {
+    if (!selectedCode) return;
+    const obSt = loadObState();
+    delete obSt.docSkipped[selectedCode];
+    saveObState(obSt);
+    obExpandedStepId = "doc";
+    if (dashboardData) renderOnboardingGuide(dashboardData);
+    return;
+  } else if (act === "ob-run-dry") {
+    const scopeEl = $("syncScope");
+    if (scopeEl) scopeEl.value = "current";
+    obExpandedStepId = null;
+    await triggerSync(true, false, false);
+    return;
+  } else if (act === "ob-run-real") {
+    if (confirm("确定执行正式同步并写入主站吗？")) {
+      const scopeEl = $("syncScope");
+      if (scopeEl) scopeEl.value = "current";
+      obExpandedStepId = null;
+      await triggerSync(false, false, false);
+    }
     return;
   }
 

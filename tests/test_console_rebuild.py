@@ -3,6 +3,7 @@ import os
 import threading
 import urllib.error
 import urllib.request as http
+from pathlib import Path
 from unittest.mock import patch
 
 from autosync.config import load
@@ -531,3 +532,43 @@ class ConsoleRebuildTests(Case):
         # 5) Ambiguous non-nested overlap (OverlapA vs OverlapB) MUST be rejected for both
         self.assertFalse(run_check("OverlapA", [f"ov-{i}" for i in range(4)]))
         self.assertFalse(run_check("OverlapB", [f"ov-{i}" for i in range(4)]))
+
+    def test_onboarding_guide_markup_logic_and_strict_csp(self):
+        static_dir = Path(__file__).resolve().parents[1] / "autosync" / "web" / "static"
+        html = (static_dir / "web_ui.html").read_text(encoding="utf-8")
+        js = (static_dir / "app.js").read_text(encoding="utf-8")
+        css = (static_dir / "style.css").read_text(encoding="utf-8")
+
+        # Strict CSP: zero inline JS handlers or inline style attributes
+        self.assertNotIn("onclick=", html)
+        self.assertNotIn("style=", html)
+        self.assertNotIn("style=\"", js)
+        self.assertNotIn("onclick=", js)
+
+        # Onboarding topbar button & overview card hooks
+        self.assertIn('id="btnToggleGuide"', html)
+        self.assertIn('data-action="toggle-guide"', html)
+        self.assertIn('id="onboardingCard"', html)
+        self.assertIn(".ob-card", css)
+        self.assertIn(".ob-progress", css)
+
+        # All 7 real-time onboarding steps & actions present in app.js
+        for token in (
+            "buildOnboardingSteps",
+            "renderOnboardingGuide",
+            'id: "local"',
+            'id: "upstream"',
+            'id: "creds"',
+            'id: "markup"',
+            'id: "doc"',
+            'id: "dry"',
+            'id: "go_live"',
+            "ob-check-local",
+            "ob-goto-pricing",
+            "ob-confirm-markup",
+            "ob-skip-doc",
+            "ob-run-dry",
+            "ob-run-real",
+            "ob-dismiss",
+        ):
+            self.assertIn(token, js)
