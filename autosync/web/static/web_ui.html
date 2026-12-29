@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>APISync · New API 多上游同步总控台</title>
+  <title>APISync · AI 接口自动加价与同步管家</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -13,14 +13,14 @@
 <!-- 登录页 -->
 <div class="login-wrap hidden" id="loginView">
   <div class="login-card">
-    <h1 class="login-title">APISync · New API 多上游同步总控台</h1>
-    <p class="login-sub">请输入管理密码（环境变量 WEB_ADMIN_PASSWORD）登录控制台</p>
+    <h1 class="login-title">APISync · 自动加价与同步管家</h1>
+    <p class="login-sub">请输入管理密码（在 .env 文件里设置的 WEB_ADMIN_PASSWORD）进入后台</p>
     <form id="loginForm">
       <div class="field">
         <label for="loginPwd">管理密码</label>
         <input id="loginPwd" type="password" placeholder="输入管理密码..." autocomplete="current-password" required />
       </div>
-      <button class="btn btn-primary w-full justify-center p-login-btn" type="submit" id="loginBtn">登录总控台</button>
+      <button class="btn btn-primary w-full justify-center p-login-btn" type="submit" id="loginBtn">登录后台</button>
       <p class="hint text-danger mt-10" id="loginErr"></p>
     </form>
   </div>
@@ -31,14 +31,14 @@
   <div class="topbar">
     <div class="brand">
       <span class="brand-dot" id="statusDot"></span>
-      <span>APISync · New API 多上游同步总控台</span>
+      <span>APISync · 自动加价与同步管家</span>
       <span class="badge b-ok" id="statusBadge">空闲</span>
     </div>
     <div class="top-meta">
-      <span id="nextRunLabel">下次巡检: --</span>
+      <span id="nextRunLabel">下次自动同步: --</span>
       <span>|</span>
-      <span id="lastRunLabel">上次运行: 暂无</span>
-      <button class="btn btn-ghost btn-sm" type="button" id="btnToggleGuide" data-action="toggle-guide">🧭 开箱引导</button>
+      <span id="lastRunLabel">上次同步: 暂无</span>
+      <button class="btn btn-ghost btn-sm" type="button" id="btnToggleGuide" data-action="toggle-guide">🧭 新手引导</button>
       <button class="btn btn-ghost btn-sm" type="button" data-action="refresh-all">刷新</button>
       <button class="btn btn-ghost btn-sm" type="button" data-action="logout">退出登录</button>
     </div>
@@ -47,16 +47,16 @@
   <div class="container">
     <div class="banner hidden" id="envOverrideBanner"></div>
 
-    <!-- 多上游线路切换看板 -->
+    <!-- 多上游货源切换看板 -->
     <div class="card upstream-strip">
       <div class="card-head">
         <div>
-          <h2 class="card-title">🌐 多上游线路看板</h2>
-          <p class="card-sub">点击卡片切换当前管理的上游线路；单上游独立熔断隔离，互不影响</p>
+          <h2 class="card-title">🌐 我的上游货源站</h2>
+          <p class="card-sub">点卡片切换要管理的上游中转站；每个上游分开保护，一家出问题不会影响其他家</p>
         </div>
         <div class="btn-row">
-          <button class="btn btn-ghost btn-sm" type="button" id="btnToggleMenu" data-action="toggle-menu">前台分组联动: --</button>
-          <button class="btn btn-primary btn-sm" type="button" data-action="open-add-upstream">➕ 新增上游</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="btnToggleMenu" data-action="toggle-menu">同步前台分组菜单: --</button>
+          <button class="btn btn-primary btn-sm" type="button" data-action="open-add-upstream">➕ 添加上游</button>
         </div>
       </div>
       <div class="upstream-grid" id="upstreamCards"></div>
@@ -64,68 +64,68 @@
 
     <!-- 主功能导航标签页 -->
     <div class="tabs">
-      <button class="tab-btn active" type="button" data-tab="overview">📊 总览与操作</button>
-      <button class="tab-btn" type="button" data-tab="channels">🔄 分组、渠道与改名</button>
-      <button class="tab-btn" type="button" data-tab="pricing">💰 定价与白名单</button>
-      <button class="tab-btn" type="button" data-tab="billing">⚖️ 对账与止损</button>
-      <button class="tab-btn" type="button" data-tab="settings">⚙️ 连接与通知</button>
-      <button class="tab-btn" type="button" data-tab="logs">📜 实时日志与历史</button>
+      <button class="tab-btn active" type="button" data-tab="overview">📊 首页与同步</button>
+      <button class="tab-btn" type="button" data-tab="channels">🔄 分组、密钥与改名</button>
+      <button class="tab-btn" type="button" data-tab="pricing">💰 加价、网页抓价与黑名单</button>
+      <button class="tab-btn" type="button" data-tab="billing">⚖️ 查账防亏与撤回</button>
+      <button class="tab-btn" type="button" data-tab="settings">⚙️ 主站连接与提醒</button>
+      <button class="tab-btn" type="button" data-tab="logs">📜 运行日志与记录</button>
     </div>
 
-    <!-- TAB 1: 总览与操作 -->
+    <!-- TAB 1: 首页与同步 -->
     <section id="tab-overview">
       <div class="card ob-card hidden" id="onboardingCard"></div>
 
       <div class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">快捷同步控制台 <span class="badge b-info" id="focusedUpstreamTag">--</span></h2>
-            <p class="card-sub">首次启动默认暂停定时巡检，建议先「立即预览」核对无误后再正式同步或开启定时巡检</p>
+            <h2 class="card-title">一键同步操作台 <span class="badge b-info" id="focusedUpstreamTag">--</span></h2>
+            <p class="card-sub">刚装好时默认不会自动改主站；建议先点「试跑预览」看清会改哪些价格，确认没问题再同步到主站</p>
           </div>
           <div class="btn-row">
             <select id="syncScope" class="scope-select" aria-label="同步范围">
-              <option value="current">仅当前选中上游</option>
-              <option value="all">全部已启用上游</option>
+              <option value="current">只同步当前选中的上游</option>
+              <option value="all">同步全部已启用的上游</option>
             </select>
-            <button class="btn btn-ghost" type="button" id="btnDryRun" data-action="sync-dry">🔍 立即预览 (Dry-Run)</button>
-            <button class="btn btn-primary" type="button" id="btnRealSync" data-action="sync-real">🚀 立即正式同步</button>
-            <button class="btn btn-warn" type="button" id="btnForceSync" data-action="sync-force">⚡ 强制同步 (--force)</button>
-            <button class="btn btn-ghost" type="button" id="btnToggleSched" data-action="toggle-sched">▶ 恢复定时巡检</button>
+            <button class="btn btn-ghost" type="button" id="btnDryRun" data-action="sync-dry">🔍 试跑预览（不改主站）</button>
+            <button class="btn btn-primary" type="button" id="btnRealSync" data-action="sync-real">🚀 同步到主站</button>
+            <button class="btn btn-warn" type="button" id="btnForceSync" data-action="sync-force">⚡ 强行同步（忽略暴涨暴跌拦截）</button>
+            <button class="btn btn-ghost" type="button" id="btnToggleSched" data-action="toggle-sched">▶ 开启自动定时同步</button>
           </div>
         </div>
         <div id="lastErrorBox" class="alert-item danger hidden"></div>
       </div>
 
       <div class="kpi-grid">
-        <div class="kpi"><div class="kpi-label">无变动模型</div><div class="kpi-val c-success" id="kpiUnchanged">-</div></div>
-        <div class="kpi"><div class="kpi-label">分组倍率更新</div><div class="kpi-val c-primary" id="kpiGroupRatioChanges">-</div></div>
-        <div class="kpi"><div class="kpi-label">模型底价更新</div><div class="kpi-val c-primary" id="kpiChanges">-</div></div>
-        <div class="kpi"><div class="kpi-label">渠道上下架</div><div class="kpi-val c-primary" id="kpiChannelChanges">-</div></div>
-        <div class="kpi"><div class="kpi-label">拦截上架告警</div><div class="kpi-val c-danger" id="kpiAddBlocked">-</div></div>
-        <div class="kpi"><div class="kpi-label">防抖观察中</div><div class="kpi-val c-warn" id="kpiPending">-</div></div>
-        <div class="kpi"><div class="kpi-label">排除/隔离数</div><div class="kpi-val" id="kpiSkipped">-</div></div>
+        <div class="kpi"><div class="kpi-label">价格没变的模型</div><div class="kpi-val c-success" id="kpiUnchanged">-</div></div>
+        <div class="kpi"><div class="kpi-label">调价的分组</div><div class="kpi-val c-primary" id="kpiGroupRatioChanges">-</div></div>
+        <div class="kpi"><div class="kpi-label">调价的模型</div><div class="kpi-val c-primary" id="kpiChanges">-</div></div>
+        <div class="kpi"><div class="kpi-label">渠道变动</div><div class="kpi-val c-primary" id="kpiChannelChanges">-</div></div>
+        <div class="kpi"><div class="kpi-label">被拦下的异常模型</div><div class="kpi-val c-danger" id="kpiAddBlocked">-</div></div>
+        <div class="kpi"><div class="kpi-label">临时失联观察中</div><div class="kpi-val c-warn" id="kpiPending">-</div></div>
+        <div class="kpi"><div class="kpi-label">已屏蔽 / 停售数</div><div class="kpi-val" id="kpiSkipped">-</div></div>
       </div>
 
       <div class="grid-2">
         <div class="card">
           <div class="card-head">
             <div>
-              <h3 class="card-title">🚫 定价拦截告警（未通过审查 / 底价 / 冲突）</h3>
-              <p class="card-sub">被拦截模型不会自动上架；可点击「修复重上架」按原因逐步核实放行，或一键加入排除列表</p>
+              <h3 class="card-title">🚫 被系统拦下的模型（暂未上架）</h3>
+              <p class="card-sub">遇到价格看不清、卖价太低或价格打架时，系统会先拦下防亏本；可点「修复并上架」手动确认，或直接屏蔽掉</p>
             </div>
           </div>
-          <div id="addBlockedList"><div class="empty">当前无拦截告警</div></div>
+          <div id="addBlockedList"><div class="empty">太棒了，当前没有被拦下的模型</div></div>
         </div>
 
         <div class="card">
           <div class="card-head">
             <div>
-              <h3 class="card-title">⏳ 下架防抖观察 & 24h 已自动下架</h3>
-              <p class="card-sub">持久化保存在 SQLite 台账；上游恢复且有有效价时自动重新上架</p>
+              <h3 class="card-title">⏳ 上游临时消失的模型（防误删观察）</h3>
+              <p class="card-sub">上游偶尔抽风少返回几个模型时，不会立刻删掉，连续几次都查不到才下架；恢复后会自动重新上架</p>
             </div>
-            <button class="btn btn-ghost btn-sm" type="button" data-action="reset-miss-all">清空全部计数</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="reset-miss-all">清空全部观察计数</button>
           </div>
-          <div id="stateMissList"><div class="empty">当前无防抖观察中的项目</div></div>
+          <div id="stateMissList"><div class="empty">当前所有模型都正常在线</div></div>
           <div id="stateRemovedList" class="mt-12"></div>
         </div>
       </div>
@@ -133,85 +133,37 @@
       <div class="card">
         <div class="card-head">
           <div>
-            <h3 class="card-title">📋 最近一次运行完整明细</h3>
-            <p class="card-sub" id="lastRunSummarySub">刷新页面不丢失，来自 SQLite 运行记录</p>
+            <h3 class="card-title">📋 最近一次同步改了什么</h3>
+            <p class="card-sub" id="lastRunSummarySub">刷新页面也不会丢，所有变动清清楚楚</p>
           </div>
         </div>
-        <div id="lastRunDetails"><div class="empty">暂无运行明细</div></div>
+        <div id="lastRunDetails"><div class="empty">还没跑过同步，点上面「试跑预览」看一眼</div></div>
       </div>
     </section>
 
-    <!-- TAB 2: 分组、渠道与改名 -->
+    <!-- TAB 2: 分组、密钥与改名 -->
     <section id="tab-channels" class="hidden">
       <div class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">自动建渠道与下架保护全局护栏</h2>
-            <p class="card-sub">控制防抖宽限次数、分组消失保护、单轮/24h 累计下架比例熔断与上游健康下限</p>
+            <h2 class="card-title">实时对照：主站渠道与各分组卖价倍率</h2>
+            <p class="card-sub">一键拉取你自己主站现在的渠道、分组倍率，以及上游的最新倍率，方便核对加价对不对</p>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" type="button" id="btnDiscover" data-action="discover">🔎 拉取主站与上游最新状态</button>
           </div>
         </div>
-        <div class="grid-4">
-          <div class="field">
-            <label for="cs_remove_after_misses">模型下架防抖次数 (remove_after_misses)</label>
-            <input type="number" id="cs_remove_after_misses" min="1" max="100" data-dirty="1" />
-            <div class="hint">连续缺失达到该次数才移出渠道</div>
-          </div>
-          <div class="field">
-            <label for="cs_group_disable_after_misses">分组消失防抖次数 (group_disable_after_misses)</label>
-            <input type="number" id="cs_group_disable_after_misses" min="1" max="100" data-dirty="1" />
-            <div class="hint">上游分组连续消失达到该次数才停用渠道</div>
-          </div>
-          <div class="field">
-            <label for="cs_max_group_disappear_ratio">分组消失比例熔断 (max_group_disappear_ratio)</label>
-            <input type="number" id="cs_max_group_disappear_ratio" min="0.05" max="1" step="0.05" data-dirty="1" />
-            <div class="hint">单轮缺失分组占比超限直接冻结</div>
-          </div>
-          <div class="field">
-            <label for="cs_max_remove_ratio">单轮下架比例熔断 (max_remove_ratio)</label>
-            <input type="number" id="cs_max_remove_ratio" min="0.05" max="1" step="0.05" data-dirty="1" />
-            <div class="hint">单轮移出模型占比超过此值触发保护</div>
-          </div>
-        </div>
-        <div class="grid-3">
-          <div class="field">
-            <label for="cs_max_24h_remove_ratio">24h 累计下架熔断 (max_24h_remove_ratio)</label>
-            <input type="number" id="cs_max_24h_remove_ratio" min="0.05" max="1" step="0.05" data-dirty="1" />
-            <div class="hint">防止上游分批清空渠道</div>
-          </div>
-          <div class="field">
-            <label for="cs_min_remaining_models">渠道最少保留模型数 (min_remaining_models)</label>
-            <input type="number" id="cs_min_remaining_models" min="1" max="1000" data-dirty="1" />
-            <div class="hint">至少保留 1 个模型，防止空渠道报错</div>
-          </div>
-          <div class="field">
-            <label for="cs_min_upstream_group_models">上游分组健康下限 (min_upstream_group_models)</label>
-            <input type="number" id="cs_min_upstream_group_models" min="1" max="100" data-dirty="1" />
-            <div class="hint">上游分组返回模型数低于此值则冻结</div>
-          </div>
-        </div>
+        <div id="discoverPanel"><div class="empty">点击「拉取主站与上游最新状态」查看实时对照（切到此页时也会自动拉一次）</div></div>
       </div>
 
       <div class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">主站真实渠道与实时目标 GroupRatio 对比</h2>
-            <p class="card-sub">实时拉取主站现行分组倍率、主站真实渠道（区分受管渠道与手工旧渠道）以及上游各组倍率</p>
+            <h2 class="card-title">分组密钥录入与渠道协议设置</h2>
+            <p class="card-sub">给每个想售卖的分组录入上游 API Key（高强度加密保存）；可在「渠道协议」列切换接口协议（默认自动识别，常用：1=OpenAI、14=Anthropic、24=Gemini）</p>
           </div>
           <div class="btn-row">
-            <button class="btn btn-primary btn-sm" type="button" id="btnDiscover" data-action="discover">🔎 拉取主站渠道与实时分组倍率</button>
-          </div>
-        </div>
-        <div id="discoverPanel"><div class="empty">点击「拉取主站渠道与实时分组倍率」查看实时对比（切换此页时也会自动拉取一次）</div></div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">分组、加密录密与受管渠道管理</h2>
-            <p class="card-sub">支持 AES-256-GCM 加密录密、在线修改主站分组键名，以及在「渠道协议」列切换协议（默认自动识别，常用：1=OpenAI、14=Anthropic、24=Gemini）</p>
-          </div>
-          <div class="btn-row">
-            <input type="search" id="groupSearch" class="search-input" placeholder="搜索分组、主站分组或渠道名..." />
+            <input type="search" id="groupSearch" class="search-input" placeholder="搜分组名或渠道名..." />
             <button class="btn btn-ghost btn-sm" type="button" id="btnAccessToken" data-action="open-access-secret">🔐 录入系统令牌</button>
             <button class="btn btn-primary btn-sm" type="button" data-action="open-group-secret">🔑 录入/更换分组 Key</button>
           </div>
@@ -222,11 +174,11 @@
       <div class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">受管模型与在线改名 (model_aliases)</h2>
-            <p class="card-sub">同步展示各分组下的上游最终扣费与主站最终扣费（单位：$，Token 价按每 1M Tokens 计，悬浮可看完整缓存/倍率明细）；支持在线改名、去前缀或恢复默认前缀</p>
+            <h2 class="card-title">已上架模型列表与改名（对照进价与卖价）</h2>
+            <p class="card-sub">直观对比每个模型的「上游进价」和「主站卖价」（单位：$，聊天模型按每百万字计费，鼠标悬停看明细）；支持给模型改名或去掉前缀</p>
           </div>
           <div class="btn-row">
-            <input type="search" id="modelSearch" class="search-input" placeholder="搜索上游原名、本地名或分组..." />
+            <input type="search" id="modelSearch" class="search-input" placeholder="搜模型原名、主站名或分组..." />
           </div>
         </div>
         <div class="overflow-x" id="modelsTableWrap"></div>
@@ -236,13 +188,13 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h3 class="card-title">排除分组 (exclude_groups)</h3>
-              <p class="card-sub">当前上游不参与同步的分组</p>
+              <h3 class="card-title">不卖的分组（屏蔽列表）</h3>
+              <p class="card-sub">填在这里的上游分组会被完全忽略，不会同步到主站</p>
             </div>
           </div>
           <div class="tag-list" id="excludeGroupsTags"></div>
           <div class="tag-input-row">
-            <input type="text" id="newExcludeGroup" placeholder="输入上游原始分组名" />
+            <input type="text" id="newExcludeGroup" placeholder="输入不想同步的上游分组名" />
             <button class="btn btn-primary btn-sm" type="button" data-action="add-tag" data-field="exclude_groups" data-input="newExcludeGroup">添加</button>
           </div>
         </div>
@@ -250,76 +202,122 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h3 class="card-title">排除模型 (exclude_models)</h3>
-              <p class="card-sub">当前上游永不上架的原始模型</p>
+              <h3 class="card-title">不卖的模型（屏蔽列表）</h3>
+              <p class="card-sub">填在这里的模型永远不会自动上架到主站</p>
             </div>
           </div>
           <div class="tag-list" id="excludeModelsTags"></div>
           <div class="tag-input-row">
-            <input type="text" id="newExcludeModel" placeholder="输入上游原始模型名" />
+            <input type="text" id="newExcludeModel" placeholder="输入不想上架的上游模型名" />
             <button class="btn btn-primary btn-sm" type="button" data-action="add-tag" data-field="exclude_models" data-input="newExcludeModel">添加</button>
           </div>
         </div>
       </div>
+
+      <div class="card">
+        <details>
+          <summary>🛡️ 进阶设置：防误删与大面积下架保护（默认已调好，一般不用动）</summary>
+          <p class="hint mt-8 mb-10">防止上游临时故障时把你主站的好渠道和模型误删清空。</p>
+          <div class="grid-4">
+            <div class="field">
+              <label for="cs_remove_after_misses">模型连续失联几次才下架</label>
+              <input type="number" id="cs_remove_after_misses" min="1" max="100" data-dirty="1" />
+              <div class="hint">比如填 2，连续 2 次查不到才删掉</div>
+            </div>
+            <div class="field">
+              <label for="cs_group_disable_after_misses">分组连续消失几次才停用渠道</label>
+              <input type="number" id="cs_group_disable_after_misses" min="1" max="100" data-dirty="1" />
+              <div class="hint">避免上游抽风误关整条渠道</div>
+            </div>
+            <div class="field">
+              <label for="cs_max_group_disappear_ratio">单次消失分组超过多少比例暂停</label>
+              <input type="number" id="cs_max_group_disappear_ratio" min="0.05" max="1" step="0.05" data-dirty="1" />
+              <div class="hint">0.5 = 超过一半分组消失就冻结保护</div>
+            </div>
+            <div class="field">
+              <label for="cs_max_remove_ratio">单次下架模型超过多少比例暂停</label>
+              <input type="number" id="cs_max_remove_ratio" min="0.05" max="1" step="0.05" data-dirty="1" />
+              <div class="hint">0.75 = 一次删超过 75% 模型就拦截</div>
+            </div>
+          </div>
+          <div class="grid-3">
+            <div class="field">
+              <label for="cs_max_24h_remove_ratio">24 小时内累计下架比例上限</label>
+              <input type="number" id="cs_max_24h_remove_ratio" min="0.05" max="1" step="0.05" data-dirty="1" />
+              <div class="hint">防止上游分好几次悄悄清空渠道</div>
+            </div>
+            <div class="field">
+              <label for="cs_min_remaining_models">每条渠道最少保留几个模型</label>
+              <input type="number" id="cs_min_remaining_models" min="1" max="1000" data-dirty="1" />
+              <div class="hint">至少留 1 个，防止变成空渠道报错</div>
+            </div>
+            <div class="field">
+              <label for="cs_min_upstream_group_models">上游分组至少要有几个模型</label>
+              <input type="number" id="cs_min_upstream_group_models" min="1" max="100" data-dirty="1" />
+              <div class="hint">上游返回模型少于这个数就先观望</div>
+            </div>
+          </div>
+        </details>
+      </div>
     </section>
 
-    <!-- TAB 3: 定价与白名单 -->
+    <!-- TAB 3: 加价、网页抓价与黑名单 -->
     <section id="tab-pricing" class="hidden">
       <div class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">巡检周期、加价倍数与双轨联合熔断参数</h2>
-            <p class="card-sub">模型底价镜像上游原价，分组倍率自动同步为「上游倍率 × 组加价」；联合熔断按最终实售价判定</p>
+            <h2 class="card-title">自动同步频率、加价倍数与防暴涨暴跌保护</h2>
+            <p class="card-sub">你的主站卖价 = 上游原价 × 加价倍数；如果上游突然乱改价，系统会自动暂停改价保护你</p>
           </div>
           <div class="btn-row">
             <label class="check-row">
               <input type="checkbox" id="cfg_circuit_breaker_enabled" data-dirty="1" />
-              <span>启用联合熔断保护</span>
+              <span>开启价格暴涨暴跌保护</span>
             </label>
           </div>
         </div>
         <div class="grid-4">
           <div class="field">
-            <label for="cfg_interval_seconds">巡检间隔（秒）</label>
+            <label for="cfg_interval_seconds">多久自动同步一次（秒）</label>
             <input type="number" id="cfg_interval_seconds" min="60" max="86400" step="60" data-dirty="1" />
             <div class="hint" id="intervalMinHint">≈ 30 分钟</div>
           </div>
           <div class="field">
             <label for="cfg_up_default_markup">当前上游默认加价倍数</label>
             <input type="number" id="cfg_up_default_markup" min="0.1" max="100" step="0.05" data-dirty="1" />
-            <div class="hint">1.5 = 上游分组倍率 × 1.5</div>
+            <div class="hint">填 1.5 就是在上游成本上加价 50%</div>
           </div>
           <div class="field">
-            <label for="cfg_global_default_markup">新上游全局默认加价倍数</label>
+            <label for="cfg_global_default_markup">以后新加节点的默认加价倍数</label>
             <input type="number" id="cfg_global_default_markup" min="0.1" max="100" step="0.05" data-dirty="1" />
-            <div class="hint">defaults.default_markup</div>
+            <div class="hint">新增上游时自动填入的初始倍数</div>
           </div>
           <div class="field">
-            <label for="cfg_circuit_breaker_max_ratio">联合熔断最大变动倍数 (&gt;1.0)</label>
+            <label for="cfg_circuit_breaker_max_ratio">单次涨跌超过多少倍自动冻结</label>
             <input type="number" id="cfg_circuit_breaker_max_ratio" min="1.0" max="50" step="0.1" data-dirty="1" />
-            <div class="hint">单轮与累计偏离超过此倍数自动冻结</div>
+            <div class="hint">比如填 2，翻倍或腰斩时自动拦下</div>
           </div>
         </div>
         <div class="grid-3 mt-8">
           <div class="field">
-            <label for="grs_min_group_ratio">分组倍率安全下限 (min_group_ratio)</label>
+            <label for="grs_min_group_ratio">分组倍率最低不能低于</label>
             <input type="number" id="grs_min_group_ratio" min="0.000001" max="100" step="0.0001" data-dirty="1" />
-            <div class="hint">防止上游返回 0 导致全组免费</div>
+            <div class="hint">防止上游出错返回 0 导致白送</div>
           </div>
           <div class="field">
-            <label for="grs_max_empty_group_ratio">分组倍率安全上限 (max_empty_group_ratio)</label>
+            <label for="grs_max_empty_group_ratio">分组倍率最高不能超过</label>
             <input type="number" id="grs_max_empty_group_ratio" min="1" max="10000" step="1" data-dirty="1" />
-            <div class="hint">防止异常超大倍率写入主站</div>
+            <div class="hint">防止异常天价倍率写入主站</div>
           </div>
           <div class="field">
-            <label>图 / 音 / 视 / 文 最低实售价 (min_prices)</label>
+            <label>最低卖价底线（低于此价不让上架）</label>
             <div class="mini-grid-4">
-              <input type="number" id="min_price_image" min="0.0001" step="0.001" title="图像最低实售价" data-dirty="1" />
-              <input type="number" id="min_price_audio" min="0.0001" step="0.001" title="音频最低实售价" data-dirty="1" />
-              <input type="number" id="min_price_video" min="0.0001" step="0.001" title="视频最低实售价" data-dirty="1" />
-              <input type="number" id="min_price_text_ratio" min="0.0001" step="0.001" title="文本最低实售倍率" data-dirty="1" />
+              <input type="number" id="min_price_image" min="0.0001" step="0.001" title="画图最低卖价" data-dirty="1" />
+              <input type="number" id="min_price_audio" min="0.0001" step="0.001" title="音乐语音最低卖价" data-dirty="1" />
+              <input type="number" id="min_price_video" min="0.0001" step="0.001" title="视频最低卖价" data-dirty="1" />
+              <input type="number" id="min_price_text_ratio" min="0.0001" step="0.001" title="聊天最低倍率" data-dirty="1" />
             </div>
-            <div class="hint">顺序：图像 / 音频 / 视频 / 文本倍率</div>
+            <div class="hint">依次为：画图 / 音乐语音 / 视频 / 聊天倍率</div>
           </div>
         </div>
       </div>
@@ -328,10 +326,10 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h3 class="card-title">分组专属加价倍数 (group_markups)</h3>
-              <p class="card-sub">按当前上游原始分组名覆盖默认加价倍数，直接作用于对应 GroupRatio</p>
+              <h3 class="card-title">按分组单独设加价倍数</h3>
+              <p class="card-sub">想给某个分组多加点价或少加点价，在这里按上游分组名单独填（不填就用上面的默认倍数）</p>
             </div>
-            <button class="btn btn-ghost btn-sm" type="button" data-action="add-kv" data-field="group_markups">➕ 新增分组</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="add-kv" data-field="group_markups">➕ 加一条</button>
           </div>
           <div id="kv_group_markups"></div>
         </div>
@@ -339,10 +337,10 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h3 class="card-title">单模型专属总加价倍数 (model_markups)</h3>
-              <p class="card-sub">按当前上游原始模型名填写期望总加价倍数（如 2.0），自动折算进模型底价</p>
+              <h3 class="card-title">按单个模型单独设加价倍数</h3>
+              <p class="card-sub">想让某个热门模型单独按指定倍数加价（比如填 2.0），系统会自动帮你换算好</p>
             </div>
-            <button class="btn btn-ghost btn-sm" type="button" data-action="add-kv" data-field="model_markups">➕ 新增模型</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="add-kv" data-field="model_markups">➕ 加一条</button>
           </div>
           <div id="kv_model_markups"></div>
         </div>
@@ -352,13 +350,13 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h3 class="card-title">🔒 锁定模型 (locked_models)</h3>
-              <p class="card-sub">当前上游锁定模型不自动改底价也不自动上架</p>
+              <h3 class="card-title">🔒 锁价模型（不让系统自动改价）</h3>
+              <p class="card-sub">加入这里的模型，系统绝不自动改它的价格，也不会自动帮你上架</p>
             </div>
           </div>
           <div class="tag-list" id="lockedModelsTags"></div>
           <div class="tag-input-row">
-            <input type="text" id="newLockedModel" placeholder="输入上游原始模型名，如 grok-imagine-video-1.5" />
+            <input type="text" id="newLockedModel" placeholder="输入不想自动改价的模型名，如 grok-imagine-video-1.5" />
             <button class="btn btn-primary btn-sm" type="button" data-action="add-tag" data-field="locked_models" data-input="newLockedModel">添加</button>
           </div>
         </div>
@@ -366,8 +364,8 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h3 class="card-title">✅ 已核实手工底价覆盖 (manual_price_overrides)</h3>
-              <p class="card-sub">通过「修复重上架」向导核实填入的模型底价；删除后自动恢复上游镜像解析</p>
+              <h3 class="card-title">✅ 手动指定的固定进价</h3>
+              <p class="card-sub">通过首页「修复并上架」手动填过的核实进价；删掉后会恢复自动跟上游同步</p>
             </div>
           </div>
           <div id="manualOverridesList"></div>
@@ -378,17 +376,17 @@
         <div class="card-head">
           <div>
             <h3 class="card-title">
-              📄 外部文档价目源 (data/feeds)
-              <span class="badge b-muted" id="docAiStatusBadge">AI中转站: 未配置</span>
-              <span class="badge b-muted" id="docAutoSyncBadge">定时AI跟进: 关闭</span>
+              📄 网页价目表抓价（补充上游接口没写的价格）
+              <span class="badge b-muted" id="docAiStatusBadge">AI助手: 未配置</span>
+              <span class="badge b-muted" id="docAutoSyncBadge">自动跟进网页价: 关闭</span>
             </h3>
-            <p class="card-sub" id="docFeedMetaSub">支持表格规则解析或 AI 实时抓取（提取→AI内部复检→原文数字/单位硬核对）；同步时与 /api/pricing 交叉互验（形态冲突或 ≥3× 价差自动拦截，正常差异取高防倒挂）</p>
+            <p class="card-sub" id="docFeedMetaSub">适合部分视频/音乐价格只写在网页文档里的上游：先读分组里真正在卖的模型，再让 AI 去网页查价并双重核对；同步时会和上游接口价互相核对防亏本</p>
           </div>
           <div class="btn-row">
-            <button class="btn btn-ghost btn-sm" type="button" data-action="open-doc-ai">🤖 配置 AI 中转站</button>
-            <button class="btn btn-ghost btn-sm" type="button" id="btnToggleDocAutoSync" data-action="toggle-doc-auto-sync">🔁 开启定时AI跟进</button>
-            <button class="btn btn-primary btn-sm" type="button" data-action="open-doc-feed">📥 导入/解析文档价</button>
-            <button class="btn btn-ghost btn-sm hidden" type="button" id="btnClearDocFeed" data-action="clear-doc-feed">🗑️ 清空文档价</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="open-doc-ai">🤖 配置抓价 AI</button>
+            <button class="btn btn-ghost btn-sm" type="button" id="btnToggleDocAutoSync" data-action="toggle-doc-auto-sync">🔁 开启自动跟进网页价</button>
+            <button class="btn btn-primary btn-sm" type="button" data-action="open-doc-feed">📥 导入/抓取网页价目表</button>
+            <button class="btn btn-ghost btn-sm hidden" type="button" id="btnClearDocFeed" data-action="clear-doc-feed">🗑️ 清空网页价</button>
           </div>
         </div>
         <div id="docFeedAlertBox" class="alert-item warn hidden mb-10"></div>
@@ -397,73 +395,73 @@
 
       <div class="card">
         <details>
-          <summary>🔧 进阶配置（阶梯价倍率 / 模型模态覆盖 / 余额告警 / 自动对账参数）</summary>
+          <summary>🔧 进阶设置（阶梯价计算方式 / 手动指定模型类型 / 余额提醒 / 自动查账参数）</summary>
           <div class="grid-3 mt-12">
             <div class="field">
-              <label for="cfg_tiered_multiplies_gr">阶梯价是否乘分组倍率</label>
+              <label for="cfg_tiered_multiplies_gr">主站视频/阶梯价是否再乘分组倍率</label>
               <select id="cfg_tiered_multiplies_gr" data-dirty="1">
-                <option value="true">true — 会乘 GroupRatio（rc.53 默认行为）</option>
-                <option value="false">false — 不乘 GroupRatio</option>
+                <option value="true">会乘分组倍率（新版 New API 默认，一般选这个）</option>
+                <option value="false">不乘分组倍率（老版本或特殊配置）</option>
               </select>
             </div>
             <div class="field">
-              <label for="cfg_min_balance_alert_usd">余额不足告警阈值 (USD)</label>
+              <label for="cfg_min_balance_alert_usd">上游余额低于多少美元提醒我</label>
               <input type="number" id="cfg_min_balance_alert_usd" min="0.1" max="100000" step="1" data-dirty="1" />
             </div>
             <div class="field">
-              <label for="cfg_max_concurrent">最大并发采集上游数</label>
+              <label for="cfg_max_concurrent">同时采集几个上游（并发数）</label>
               <input type="number" id="cfg_max_concurrent" min="1" max="10" data-dirty="1" />
             </div>
           </div>
 
           <div class="mt-12">
             <div class="card-head mb-8">
-              <strong class="text-sm">强制指定模型模态 (model_modality_overrides，当前上游)</strong>
+              <strong class="text-sm">手动纠正模型类型（仅当系统认错画图/视频/音乐/聊天时填写）</strong>
               <button class="btn btn-ghost btn-sm" type="button" data-action="add-kv" data-field="model_modality_overrides">➕ 添加</button>
             </div>
             <div id="kv_model_modality_overrides"></div>
-            <div class="hint">值可填：image / audio / video / text</div>
+            <div class="hint">可填：image（画图）/ audio（音乐语音）/ video（视频）/ text（聊天）</div>
           </div>
 
           <div class="mt-12">
             <div class="card-head mb-8">
-              <strong class="text-sm">自动账单对账窗口与异常阈值 (defaults.reconciliation)</strong>
+              <strong class="text-sm">自动查账参数（仅全自动模式上游有效）</strong>
               <label class="check-row">
                 <input type="checkbox" id="rec_enabled" data-dirty="1" />
-                <span>启用定时对账总开关</span>
+                <span>开启定时自动查账</span>
               </label>
             </div>
             <div class="grid-4">
               <div class="field">
-                <label for="rec_interval_seconds">对账巡检间隔（秒）</label>
+                <label for="rec_interval_seconds">多久查一次账（秒）</label>
                 <input type="number" id="rec_interval_seconds" min="300" max="86400" step="60" data-dirty="1" />
               </div>
               <div class="field">
-                <label for="rec_lookback_minutes">回看窗口（分钟）</label>
+                <label for="rec_lookback_minutes">每次回查多久的账单（分钟）</label>
                 <input type="number" id="rec_lookback_minutes" min="5" max="1440" data-dirty="1" />
               </div>
               <div class="field">
-                <label for="rec_settle_delay_minutes">缓冲延迟（分钟）</label>
+                <label for="rec_settle_delay_minutes">跳过刚结束几分钟的账单（防延迟）</label>
                 <input type="number" id="rec_settle_delay_minutes" min="1" max="120" data-dirty="1" />
               </div>
               <div class="field">
-                <label for="rec_min_sample_requests">止损最少样本请求数</label>
+                <label for="rec_min_sample_requests">至少几笔订单才判定亏损</label>
                 <input type="number" id="rec_min_sample_requests" min="1" max="1000" data-dirty="1" />
               </div>
               <div class="field">
-                <label for="rec_min_cost_usd">止损最低成本阈值 (USD)</label>
+                <label for="rec_min_cost_usd">累计花费满多少美元才报警</label>
                 <input type="number" id="rec_min_cost_usd" min="0.01" step="0.05" data-dirty="1" />
               </div>
               <div class="field">
-                <label for="rec_low_margin">低毛利告警比例</label>
+                <label for="rec_low_margin">利润低于预期多少比例报警</label>
                 <input type="number" id="rec_low_margin" min="0.1" max="5" step="0.05" data-dirty="1" />
               </div>
               <div class="field">
-                <label for="rec_high_margin">高溢价告警比例</label>
+                <label for="rec_high_margin">卖价高于预期多少倍报警</label>
                 <input type="number" id="rec_high_margin" min="1" max="50" step="0.1" data-dirty="1" />
               </div>
               <div class="field">
-                <label for="rec_ghost_ratio">请求数差异告警比例</label>
+                <label for="rec_ghost_ratio">两边订单数量差多少比例报警</label>
                 <input type="number" id="rec_ghost_ratio" min="0.01" max="1" step="0.05" data-dirty="1" />
               </div>
             </div>
@@ -472,13 +470,13 @@
       </div>
     </section>
 
-    <!-- TAB 4: 对账与止损 -->
+    <!-- TAB 4: 查账防亏与撤回 -->
     <section id="tab-billing" class="hidden">
       <div class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">账单对账与自动止损控制</h2>
-            <p class="card-sub">直白比对上游 /api/log/self 实扣与主站 /api/log/ 实收；自动上游需先核准有实际消费的完整账单后方可开启自动止损</p>
+            <h2 class="card-title">实收实扣查账与亏损自动下架</h2>
+            <p class="card-sub">自动核对「上游实际扣了多少钱」和「主站实际收了多少钱」，发现亏本立刻提醒；核对过一次真实账单后，还可开启自动停售止损</p>
           </div>
           <div class="btn-row" id="billingActionBar"></div>
         </div>
@@ -489,8 +487,8 @@
       <div class="card">
         <div class="card-head">
           <div>
-            <h3 class="card-title">🛑 止损隔离列表 (loss_quarantine)</h3>
-            <p class="card-sub">隔离优先级最高，常规同步与快照回滚均不会自动复活；核查修复价格后在此人工解除隔离</p>
+            <h3 class="card-title">🛑 亏损自动下架名单</h3>
+            <p class="card-sub">因亏本被停售的模型会锁在这里，平时同步不会误把它重新上架；你修好价格后再手动点「解除隔离」</p>
           </div>
         </div>
         <div class="overflow-x" id="lossesTableWrap"></div>
@@ -499,96 +497,96 @@
       <div class="card">
         <div class="card-head">
           <div>
-            <h3 class="card-title">⏪ 受管价格快照与受管键级回滚</h3>
-            <p class="card-sub">仅允许回滚归属与现值未变的受管调价键，绝不整表覆盖手工价格，存在止损隔离时自动禁止回滚</p>
+            <h3 class="card-title">⏪ 历史改价备份（一键撤回）</h3>
+            <p class="card-sub">每次自动改价前都会留一份备份，觉得改错了可一键撤回；绝不会误动你自己手工改过的价格</p>
           </div>
         </div>
         <div class="overflow-x" id="snapshotsTableWrap"></div>
       </div>
     </section>
 
-    <!-- TAB 5: 连接与通知 -->
+    <!-- TAB 5: 主站连接与提醒 -->
     <section id="tab-settings" class="hidden">
       <div class="grid-2">
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">主站 New API 连接与全局联动</h2>
-              <p class="card-sub">主站域名严格白名单锁定；管理员令牌仅从宿主机 .env 环境变量注入，绝不落盘到 config.json</p>
+              <h2 class="card-title">我的主站连接与实用开关</h2>
+              <p class="card-sub">主站域名在配置文件里锁定防误改；管理员令牌只从宿主机 .env 读取，绝不存进配置文件</p>
             </div>
           </div>
           <div class="field">
-            <label for="cfg_local_base_url">主站地址（在 config.json 白名单锁定）</label>
+            <label for="cfg_local_base_url">我的主站地址（在 config.json 里设置）</label>
             <input type="text" id="cfg_local_base_url" readonly />
           </div>
           <div class="field">
-            <label for="cfg_local_user_id">主站管理员 User ID (local_site.user_id)</label>
+            <label for="cfg_local_user_id">我的主站管理员账号 ID</label>
             <input type="text" id="cfg_local_user_id" data-dirty="1" />
           </div>
           <div class="field">
-            <label>主站管理员令牌注入状态 <span id="tokenStatusBadge" class="badge b-muted">未知</span></label>
+            <label>主站管理员令牌状态 <span id="tokenStatusBadge" class="badge b-muted">未知</span></label>
             <div class="hint" id="tokenSourceHint"></div>
           </div>
           <div class="field mt-12">
             <label class="check-row">
               <input type="checkbox" id="cfg_sync_usable_group" data-dirty="1" />
-              <span>开启前台分组菜单联动 (sync_usable_group / UserUsableGroups)</span>
+              <span>自动同步主站前台的分组下拉菜单</span>
             </label>
-            <div class="hint">上线时先写价回读→开渠道→挂菜单；下线时先撤菜单与停渠道→再清价；手工修改过的分组中文说明原样保留。</div>
+            <div class="hint">开启后，新渠道上线会自动挂到主站前台分组菜单里，停用时自动撤下；你手工改过的分组中文介绍会原样保留。</div>
           </div>
           <div class="field mt-12">
             <label class="check-row">
               <input type="checkbox" id="cfg_managed_video_plugin" data-dirty="1" />
-              <span>托管通用视频任务插件 (managed_video_plugin / universal-video-relay)</span>
+              <span>自动接管通用视频任务插件（支持多上游视频模型并存）</span>
             </label>
-            <div class="hint">默认关闭。开启后，每次同步会先自动把全部已启用上游的带前缀视频模型（按秒/分辨率/按次）、参数档位表与上游域名同步激活到通用插件，无需去前缀即可多上游并存，并支持任务失败自动全额退费。</div>
+            <div class="hint">默认关闭。如果你要同时卖多家上游的视频模型（按秒 / 按分辨率 / 按次计费），打开它就会自动装好并更新视频插件，生成失败还能自动全额退款给用户。</div>
           </div>
         </div>
 
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">Webhook 告警通知</h2>
-              <p class="card-sub">仅允许官方 HTTPS 域名；已保存地址脱敏显示，保存后可点击发送测试消息</p>
+              <h2 class="card-title">异常消息提醒（机器人推送）</h2>
+              <p class="card-sub">价格变动、被拦下、余额不足或亏本时自动发消息通知你；保存后点右上角就能试发一条</p>
             </div>
-            <button class="btn btn-ghost btn-sm" type="button" data-action="test-webhook">📨 发送测试消息</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="test-webhook">📨 试发一条测试消息</button>
           </div>
           <div class="field">
-            <label for="wh_type">通知渠道类型</label>
+            <label for="wh_type">推送软件</label>
             <select id="wh_type" data-dirty="1">
-              <option value="telegram">Telegram Bot API (api.telegram.org)</option>
-              <option value="feishu">飞书机器人 (open.feishu.cn)</option>
-              <option value="dingtalk">钉钉机器人 (oapi.dingtalk.com)</option>
-              <option value="wecom">企业微信机器人 (qyapi.weixin.qq.com)</option>
+              <option value="telegram">Telegram 机器人</option>
+              <option value="feishu">飞书群机器人</option>
+              <option value="dingtalk">钉钉群机器人</option>
+              <option value="wecom">企业微信群机器人</option>
             </select>
           </div>
           <div class="field">
-            <label for="wh_url">Webhook URL <span id="whStatusBadge" class="badge b-muted">未配置</span></label>
-            <input type="password" id="wh_url" placeholder="留空保持现有地址不变；输入新 HTTPS 地址将覆盖" autocomplete="new-password" data-dirty="1" />
+            <label for="wh_url">机器人通知地址 <span id="whStatusBadge" class="badge b-muted">未配置</span></label>
+            <input type="password" id="wh_url" placeholder="留空表示不改现有地址；粘贴新 HTTPS 地址会覆盖" autocomplete="new-password" data-dirty="1" />
             <label class="check-row mt-6">
               <input type="checkbox" id="wh_clear_url" data-dirty="1" />
-              <span>保存时清空已配置的 Webhook URL</span>
+              <span>保存时清空已保存的机器人地址</span>
             </label>
           </div>
           <div class="field">
-            <label for="wh_chat_id">Telegram Chat ID（仅 Telegram 需要）</label>
+            <label for="wh_chat_id">Telegram 群/个人 Chat ID（只有用 Telegram 才需要填）</label>
             <input type="text" id="wh_chat_id" placeholder="例如 123456789 或 -100xxxx" data-dirty="1" />
           </div>
         </div>
       </div>
     </section>
 
-    <!-- TAB 6: 实时日志与执行历史 -->
+    <!-- TAB 6: 运行日志与记录 -->
     <section id="tab-logs" class="hidden">
       <div class="card">
         <div class="card-head">
           <div>
             <h2 class="card-title">实时运行日志</h2>
-            <p class="card-sub">保留最近 600 条进程日志（自动脱敏密钥）</p>
+            <p class="card-sub">保留最近 600 条运行记录（所有密钥已自动打码保护）</p>
           </div>
           <div class="btn-row">
             <button class="btn btn-ghost btn-sm" type="button" data-action="refresh-dash">刷新日志</button>
-            <button class="btn btn-ghost btn-sm" type="button" data-action="clear-logs">清空显示</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="clear-logs">清屏</button>
           </div>
         </div>
         <div class="log-box" id="logBox">加载中...</div>
@@ -597,8 +595,8 @@
       <div class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">最近 30 次执行历史</h2>
-            <p class="card-sub">涵盖全部上游的演练、正式同步、强制同步、定时巡检与账单对账记录</p>
+            <h2 class="card-title">最近 30 次操作与同步记录</h2>
+            <p class="card-sub">记录所有上游的试跑预览、同步到主站、强行同步、自动同步与查账结果</p>
           </div>
         </div>
         <div class="overflow-x">
@@ -607,11 +605,11 @@
               <tr>
                 <th>时间</th>
                 <th>上游</th>
-                <th>模式 / 触发</th>
-                <th>状态</th>
+                <th>类型</th>
+                <th>结果</th>
                 <th>耗时</th>
-                <th>无变动 / 倍率 / 底价 / 渠道 / 拦截 / 防抖</th>
-                <th>写入项与说明</th>
+                <th>不变 / 调组 / 调价 / 渠道 / 拦截 / 观察</th>
+                <th>变动说明</th>
               </tr>
             </thead>
             <tbody id="historyBody">
@@ -626,14 +624,14 @@
 
 <!-- 底部悬浮保存栏 -->
 <div class="save-bar hidden" id="saveBar">
-  <span>📝 检测到未保存的配置修改</span>
+  <span>📝 你修改了设置，别忘了点右侧保存才会生效</span>
   <div class="btn-row">
-    <button class="btn btn-ghost btn-sm" type="button" data-action="discard-cfg">放弃修改</button>
-    <button class="btn btn-success btn-sm" type="button" id="btnSaveCfg" data-action="save-cfg">💾 保存配置并立即生效</button>
+    <button class="btn btn-ghost btn-sm" type="button" data-action="discard-cfg">撤销修改</button>
+    <button class="btn btn-success btn-sm" type="button" id="btnSaveCfg" data-action="save-cfg">💾 保存并立即生效</button>
   </div>
 </div>
 
-<!-- 通用弹窗（新增/编辑上游、加密录密、在线改名） -->
+<!-- 通用弹窗（添加/编辑上游、录入密钥、在线改名等） -->
 <dialog id="modalDialog">
   <form id="modalForm">
     <div class="modal-head">
@@ -643,7 +641,7 @@
     <div id="modalFields"></div>
     <p class="modal-error" id="modalError" role="alert"></p>
     <div class="modal-foot">
-      <button class="btn btn-danger btn-sm mr-auto hidden" type="button" id="modalRemoveBtn">移除上游</button>
+      <button class="btn btn-danger btn-sm mr-auto hidden" type="button" id="modalRemoveBtn">删除这个上游</button>
       <button class="btn btn-primary" type="submit" id="modalSubmitBtn">保存</button>
     </div>
   </form>

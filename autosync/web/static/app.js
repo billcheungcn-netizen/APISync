@@ -46,37 +46,37 @@ function isPlaceholderUrl(url) {
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const STATUS_LABELS = {
-  enabled: "已上线",
-  disabled_by_sync: "同步停用",
-  disabled_by_loss: "止损隔离",
-  manual_disabled: "手工停用",
+  enabled: "已上架",
+  disabled_by_sync: "已暂停",
+  disabled_by_loss: "亏本停售",
+  manual_disabled: "手动停用",
   ok: "正常",
-  protected: "已触发保护",
+  protected: "已保护拦截",
   failed: "失败",
-  partial: "部分账单",
-  loss: "倒挂亏损",
-  low_margin: "毛利偏低",
-  overcharge: "溢价过高",
-  ghost_cost: "请求数不符",
+  partial: "部分查账",
+  loss: "亏本倒挂",
+  low_margin: "利润偏低",
+  overcharge: "卖价偏高",
+  ghost_cost: "订单数对不上",
   ambiguous: "归属不明",
   unknown: "待核对",
-  unavailable: "不可用",
+  unavailable: "暂不可用",
 };
 
 const BLOCK_REASONS = {
-  locked: "已锁定模型（禁止自动调价上架）",
-  floor: "折算后低于最低实售价护栏",
-  conflict: "跨分组加价或计价冲突",
-  prefix_usage: "带前缀任务参数视频模型（可在连接与通知页开启托管通用视频插件，或去前缀）",
-  unresolvable: "无法确认上游计价方式（安全拦截）",
+  locked: "已加入锁价名单（不自动改价，也不自动上架）",
+  floor: "算出来的卖价低于最低卖价底线，防亏本已拦下",
+  conflict: "价格互相打架（比如跨分组加价冲突，或网页价和接口价差太多）",
+  prefix_usage: "带前缀的视频模型（可去「主站连接与提醒」打开视频插件，或给它去掉前缀）",
+  unresolvable: "看不清上游怎么计费，为防算错价已先拦下",
 };
 
 const TRIGGER_LABELS = {
-  dry: "Dry-Run 预览",
+  dry: "试跑预览",
   web: "手动同步",
-  timer: "定时巡检",
-  cli: "命令行",
-  force: "强制同步",
+  timer: "自动定时同步",
+  cli: "命令行同步",
+  force: "强行同步",
 };
 
 function $(id) {
@@ -388,11 +388,11 @@ function renderConfigForm(payload) {
   const tHint = $("tokenSourceHint");
   if (ti.set) {
     tBadge.className = "badge b-ok";
-    tBadge.textContent = `已由 .env 注入 (${ti.masked})`;
-    tHint.textContent = "安全策略：主站管理员令牌仅从宿主机环境变量 LOCAL_ACCESS_TOKEN 读取，不写入配置文件也不下发前端。";
+    tBadge.textContent = `已配置 (${ti.masked})`;
+    tHint.textContent = "已从服务器 .env 安全读取主站管理员令牌，不会写进配置文件。";
   } else {
     tBadge.className = "badge b-warn";
-    tBadge.textContent = "未配置（无法同步主站）";
+    tBadge.textContent = "还没配（暂无法同步到主站）";
     tHint.textContent = "请在宿主机 .env 中配置 LOCAL_ACCESS_TOKEN 后重启服务。";
   }
 
@@ -432,18 +432,18 @@ function renderManualOverrides() {
   const map = (u && u.manual_price_overrides) || {};
   const entries = Object.entries(map);
   if (!entries.length) {
-    el.innerHTML = `<div class="empty">暂无手工核实底价覆盖（可在总览页拦截列表中点击「修复重上架」添加）</div>`;
+    el.innerHTML = `<div class="empty">目前没有手动指定过进价（需要时可在首页被拦模型里点「修复并上架」设置）</div>`;
     return;
   }
   el.innerHTML = entries.map(([m, ov]) => {
     let summary = "";
     if (ov.kind === "model_price") {
-      summary = `按次底价 ¥${fmtNum(ov.price)}`;
+      summary = `固定按次进价 ¥${fmtNum(ov.price)}`;
     } else if (ov.kind === "token_ratio") {
-      summary = `Token 倍率 输入=${fmtNum(ov.model_ratio)} / 补全=${fmtNum(ov.completion_ratio)}`;
+      summary = `按字数倍率 输入=${fmtNum(ov.model_ratio)} / 输出=${fmtNum(ov.completion_ratio)}`;
     } else {
       const ex = String(ov.expr || "");
-      summary = `阶梯表达式 (${ex.length > 42 ? ex.slice(0, 42) + "…" : ex})`;
+      summary = `阶梯计费公式 (${ex.length > 42 ? ex.slice(0, 42) + "…" : ex})`;
     }
     return `
       <div class="alert-item info">
@@ -716,18 +716,18 @@ function renderDashboard(d) {
   if (svc.running) {
     dot.className = "brand-dot running";
     badge.className = "badge b-info";
-    badge.textContent = "执行中: " + (svc.current_mode || "同步");
+    badge.textContent = "正在运行: " + (svc.current_mode || "同步中");
   } else if (svc.scheduler_paused) {
     dot.className = "brand-dot paused";
     badge.className = "badge b-warn";
-    badge.textContent = "定时已暂停";
+    badge.textContent = "自动同步已暂停";
   } else {
     dot.className = "brand-dot";
     badge.className = "badge b-ok";
-    badge.textContent = "自动巡检运行中";
+    badge.textContent = "自动同步运行中";
   }
 
-  $("nextRunLabel").textContent = "下次巡检: " + formatDuration(svc.next_run_in_seconds);
+  $("nextRunLabel").textContent = "下次自动同步: " + formatDuration(svc.next_run_in_seconds);
   const lastSyncTs = up && up.last_sync ? fmtTime(up.last_sync) : (svc.last_run_at || "暂无");
   $("lastRunLabel").textContent = "上次同步: " + (svc.last_duration_ms ? `${lastSyncTs} (${svc.last_duration_ms}ms)` : lastSyncTs);
 
@@ -735,13 +735,13 @@ function renderDashboard(d) {
   $("btnDryRun").disabled = disableRun || !users.length;
   $("btnRealSync").disabled = disableRun || !users.length;
   $("btnForceSync").disabled = disableRun || !users.length;
-  $("btnToggleSched").textContent = svc.scheduler_paused ? "▶ 恢复定时巡检" : "⏸ 暂停定时巡检";
-  $("btnToggleMenu").textContent = "前台分组联动: " + (ov.menu ? "已开启" : "已关闭");
+  $("btnToggleSched").textContent = svc.scheduler_paused ? "▶ 开启自动定时同步" : "⏸ 暂停自动定时同步";
+  $("btnToggleMenu").textContent = "同步前台分组菜单: " + (ov.menu ? "已开启" : "已关闭");
 
   // 多上游卡片渲染
   const cardsEl = $("upstreamCards");
   if (!users.length) {
-    cardsEl.innerHTML = `<div class="empty">尚未配置上游，点击右上角「➕ 新增上游」开始接入。</div>`;
+    cardsEl.innerHTML = `<div class="empty">还没有添加上游，点右上角「➕ 添加上游」开始接入。</div>`;
   } else {
     cardsEl.innerHTML = users.map((u) => {
       const active = u.code === selectedCode;
@@ -750,9 +750,9 @@ function renderDashboard(d) {
         : u.health === "failed"
           ? "上次失败"
           : u.health === "protected"
-            ? "已保护"
+            ? "有保护拦截"
             : u.active > 0
-              ? "运行中"
+              ? "正常在售"
               : "待接入";
       const stateCls = !u.enabled
         ? "b-muted"
@@ -763,7 +763,7 @@ function renderDashboard(d) {
             : u.active > 0
               ? "b-ok"
               : "b-info";
-      const modeBadge = u.access_mode === "manual" ? "手工录密" : (u.access ? "自动·已录密" : "自动·待录密");
+      const modeBadge = u.access_mode === "manual" ? "手动填分组 Key" : (u.access ? "全自动·已填令牌" : "全自动·待填令牌");
       return `
         <div class="up-card ${active ? "active" : ""}" data-action="select-upstream" data-code="${esc(u.code)}">
           <div class="up-card-top">
@@ -774,13 +774,13 @@ function renderDashboard(d) {
             <span class="badge ${stateCls}">${esc(stateText)}</span>
           </div>
           <div class="up-card-stats">
-            <div><div class="up-stat-val">${esc(u.active)}</div><div class="up-stat-lbl">上线渠道</div></div>
-            <div><div class="up-stat-val ${u.isolated ? "text-danger" : ""}">${esc(u.isolated)}</div><div class="up-stat-lbl">止损隔离</div></div>
-            <div><div class="up-stat-val">${esc(fmtMoney(u.balance))}</div><div class="up-stat-lbl">上次余额</div></div>
+            <div><div class="up-stat-val">${esc(u.active)}</div><div class="up-stat-lbl">已上线渠道</div></div>
+            <div><div class="up-stat-val ${u.isolated ? "text-danger" : ""}">${esc(u.isolated)}</div><div class="up-stat-lbl">亏本停售</div></div>
+            <div><div class="up-stat-val">${esc(fmtMoney(u.balance))}</div><div class="up-stat-lbl">上游余额</div></div>
           </div>
           <div class="up-card-actions">
-            <button class="btn btn-ghost btn-xs" type="button" data-action="open-edit-upstream" data-code="${esc(u.code)}">编辑上游</button>
-            ${u.access_mode === "auto" ? `<button class="btn btn-ghost btn-xs" type="button" data-action="open-access-secret" data-code="${esc(u.code)}">${u.access ? "换系统令牌" : "录系统令牌"}</button>` : ""}
+            <button class="btn btn-ghost btn-xs" type="button" data-action="open-edit-upstream" data-code="${esc(u.code)}">修改设置</button>
+            ${u.access_mode === "auto" ? `<button class="btn btn-ghost btn-xs" type="button" data-action="open-access-secret" data-code="${esc(u.code)}">${u.access ? "换系统令牌" : "填系统令牌"}</button>` : ""}
           </div>
         </div>
       `;
@@ -824,7 +824,7 @@ function renderDashboard(d) {
     abHtml += `<div class="alert-item warn"><span>另有 ${esc(unsupported)} 个模型名称不符合规范，已自动跳过。</span></div>`;
   }
   if (!blockedEntries.length && !unsupported) {
-    abEl.innerHTML = `<div class="empty">当前无定价拦截告警</div>`;
+    abEl.innerHTML = `<div class="empty">太棒了，当前没有被拦下的模型</div>`;
   } else {
     abHtml += blockedEntries.map(([model, reason]) => {
       const det = blockedDetails[model] || {};
@@ -833,8 +833,8 @@ function renderDashboard(d) {
         <div class="alert-item danger">
           <span><strong>${esc(model)}</strong>：${esc(detailText)}</span>
           <div class="btn-row flex-shrink-0">
-            <button class="btn btn-primary btn-sm" type="button" data-action="open-resolve-blocked" data-model="${esc(model)}">🛠️ 修复重上架</button>
-            <button class="btn btn-ghost btn-sm" type="button" data-action="exclude-blocked" data-model="${esc(model)}">加入排除</button>
+            <button class="btn btn-primary btn-sm" type="button" data-action="open-resolve-blocked" data-model="${esc(model)}">🛠️ 修复并上架</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="exclude-blocked" data-model="${esc(model)}">屏蔽不卖</button>
           </div>
         </div>
       `;
@@ -846,12 +846,12 @@ function renderDashboard(d) {
   const missEl = $("stateMissList");
   const missItems = (up && up.miss_items) || [];
   if (!missItems.length) {
-    missEl.innerHTML = `<div class="empty">当前无防抖观察中的分组或模型</div>`;
+    missEl.innerHTML = `<div class="empty">当前所有模型都正常在线</div>`;
   } else {
     missEl.innerHTML = missItems.map((it) => `
       <div class="alert-item warn">
-        <span><strong>[${esc(it.group)}] ${it.model === "__group__" ? "整组消失" : esc(it.model)}</strong> — 已连续缺失 <strong>${esc(it.count)}</strong> 次</span>
-        <button class="btn btn-ghost btn-sm flex-shrink-0" type="button" data-action="reset-miss-one" data-code="${esc(it.code)}" data-group="${esc(it.group)}" data-model="${esc(it.model)}">重置</button>
+        <span><strong>[${esc(it.group)}] ${it.model === "__group__" ? "整个分组暂时消失" : esc(it.model)}</strong> — 已连续 <strong>${esc(it.count)}</strong> 次没查到</span>
+        <button class="btn btn-ghost btn-sm flex-shrink-0" type="button" data-action="reset-miss-one" data-code="${esc(it.code)}" data-group="${esc(it.group)}" data-model="${esc(it.model)}">清零</button>
       </div>
     `).join("");
   }
@@ -860,7 +860,7 @@ function renderDashboard(d) {
   const remMap = (up && up.auto_removed) || {};
   const remEntries = Object.entries(remMap).filter(([, arr]) => arr && arr.length);
   if (remEntries.length) {
-    remEl.innerHTML = `<div class="text-sm fw-600 text-muted mb-8">24 小时内已自动下架（上游恢复且有有效价时将自动恢复）：</div>` +
+    remEl.innerHTML = `<div class="text-sm fw-600 text-muted mb-8">最近 24 小时已自动下架（等上游恢复且有正常价格时会自动重新上架）：</div>` +
       remEntries.map(([g, arr]) => `<div class="alert-item info"><span><strong>${esc(g)}</strong>: ${esc(arr.join(", "))}</span></div>`).join("");
   } else {
     remEl.innerHTML = "";
@@ -998,141 +998,141 @@ function buildOnboardingSteps(d) {
     {
       id: "local",
       num: 1,
-      title: "核验主站 New API 连通",
-      meta: localUrl ? localUrl : "请配置主站 HTTPS 地址与 LOCAL_ACCESS_TOKEN",
+      title: "检查能不能连上你自己的主站",
+      meta: localUrl ? localUrl : "还没填主站地址和管理员令牌",
       done: step1Done,
       badge: step1Badge,
       desc: !localTokenOk
-        ? "当前未检测到环境变量 LOCAL_ACCESS_TOKEN，请先在 .env 中填入主站管理员系统令牌并重启容器，再点下方按钮检测连通性。"
+        ? "还没读到主站管理员令牌，请先在服务器 .env 文件里填上 LOCAL_ACCESS_TOKEN 并重启服务，再点下面按钮测一下。"
         : discLocalErr
-          ? `主站检测提示：${discLocalErr}。请检查主站域名、白名单及管理员令牌后重试。`
-          : "确认主站 New API 域名与管理员系统令牌可正常通信，不会改动任何主站数据。",
+          ? `主站连接提示：${discLocalErr}。请核对主站网址和管理员令牌后重试。`
+          : "点下面按钮测一下能不能连上你自己的主站，这一步只读不改任何数据。",
       actions: `
-        <button class="btn btn-primary btn-sm" type="button" data-action="ob-check-local">🔎 检测主站连通</button>
+        <button class="btn btn-primary btn-sm" type="button" data-action="ob-check-local">🔎 测一下主站连接</button>
         <button class="btn btn-ghost btn-sm" type="button" data-action="ob-goto-settings">⚙️ 查看主站设置</button>
       `,
     },
     {
       id: "upstream",
       num: 2,
-      title: "添加上游中转站线路",
-      meta: curOv ? `${curOv.internal_name} (${curOv.code}) · ${curOv.base_url}` : "尚未添加上游线路",
+      title: "添加你要进货的上游中转站",
+      meta: curOv ? `${curOv.internal_name} (${curOv.code}) · ${curOv.base_url}` : "还没添加上游",
       done: step2Done,
       badge: step2Badge,
       desc: !hasUpstream
-        ? "新增你要同步的上游站点：填中性短代号（如 s1）、上游 HTTPS 地址与接入方式（无系统令牌选「手工录分组 Key」）。"
+        ? "先加一个上游货源站：填个简短代号（如 s1）、上游网址，再选接入方式（上游没开系统令牌就选「手动填分组 Key」）。"
         : !upRealUrl
-          ? "当前上游仍为示例占位地址，请点击「编辑上游」改成你的真实上游 HTTPS 域名。"
+          ? "当前上游还是演示用的假网址，点「修改当前上游」换成你真实的货源站网址。"
           : !upEnabled
-            ? "当前上游处于暂停状态，请点「编辑上游」勾选「启用此上游参与同步」。"
-            : `已接入上游 ${curOv.internal_name}（${curOv.code}），可继续录入分组凭据或随时新增更多上游。`,
+            ? "当前上游已暂停，点「修改当前上游」勾选启用即可。"
+            : `已接入 ${curOv.internal_name}（${curOv.code}），可以继续下一步，也可以随时添加更多家上游。`,
       actions: hasUpstream
         ? `
-          <button class="btn ${step2Done ? "btn-ghost" : "btn-primary"} btn-sm" type="button" data-action="open-edit-upstream" data-code="${esc(code)}">✏️ 编辑当前上游</button>
-          <button class="btn btn-ghost btn-sm" type="button" data-action="open-add-upstream">➕ 新增其他上游</button>
+          <button class="btn ${step2Done ? "btn-ghost" : "btn-primary"} btn-sm" type="button" data-action="open-edit-upstream" data-code="${esc(code)}">✏️ 修改当前上游</button>
+          <button class="btn btn-ghost btn-sm" type="button" data-action="open-add-upstream">➕ 再加一家上游</button>
         `
-        : `<button class="btn btn-primary btn-sm" type="button" data-action="open-add-upstream">➕ 新增上游</button>`,
+        : `<button class="btn btn-primary btn-sm" type="button" data-action="open-add-upstream">➕ 添加上游</button>`,
     },
     {
       id: "creds",
       num: 3,
-      title: isManual ? "录入上游各分组 API Key" : "录入上游系统访问令牌",
+      title: isManual ? "给要卖的分组填入上游 API Key" : "填入上游的系统访问令牌",
       meta: isManual
-        ? (savedKeyRows.length ? `已加密保存分组：${savedKeyRows.map((r) => r.group).join("、")}` : "手工模式需逐个录入打算上架分组的 sk- Key")
-        : (curOv && curOv.access ? "系统令牌已加密保存，将自动为各分组创建专属 Key" : "自动模式需先录入上游系统 Access Token"),
+        ? (savedKeyRows.length ? `已保存这些分组的 Key：${savedKeyRows.map((r) => r.group).join("、")}` : "手动模式需要把你想卖的分组 sk- Key 逐个填进来")
+        : (curOv && curOv.access ? "系统令牌已加密保存，会自动帮每个分组建 Key" : "全自动模式需要先填上游的系统令牌"),
       done: step3Done,
       badge: step3Badge,
       desc: isManual
-        ? "在「分组、渠道与改名」中先拉取上游分组清单，再为你要售卖的每个分组加密录入 sk- Key（系统会自动通过 /v1/models 校验分组归属）。"
-        : "录入上游系统 Access Token（AES-256-GCM 加密落库），系统即可自动建分组 Key 并在后续支持账单对账。",
+        ? "先切到「分组、密钥与改名」看看上游有哪些分组，然后把你想售卖的分组 sk- Key 填进来（全部加密保存，系统还会自动核对这个 Key 属不属于这个分组）。"
+        : "填入上游的系统访问令牌（加密保存），之后系统就会全自动建好各分组的 Key，还支持自动查账防亏本。",
       actions: !curOv
-        ? `<button class="btn btn-ghost btn-sm" type="button" data-action="open-add-upstream">先新增上游</button>`
+        ? `<button class="btn btn-ghost btn-sm" type="button" data-action="open-add-upstream">先添加上游</button>`
         : isManual
           ? `
-            <button class="btn btn-primary btn-sm" type="button" data-action="open-group-secret">🔑 录入分组 Key</button>
-            <button class="btn btn-ghost btn-sm" type="button" data-action="ob-goto-channels">🔄 打开分组与渠道</button>
+            <button class="btn btn-primary btn-sm" type="button" data-action="open-group-secret">🔑 填入分组 Key</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="ob-goto-channels">🔄 查看分组列表</button>
           `
           : `
-            <button class="btn btn-primary btn-sm" type="button" data-action="open-access-secret" data-code="${esc(code)}">🔐 录入系统令牌</button>
+            <button class="btn btn-primary btn-sm" type="button" data-action="open-access-secret" data-code="${esc(code)}">🔐 填入系统令牌</button>
             <button class="btn btn-ghost btn-sm" type="button" data-action="ob-goto-channels">🔄 查看分组列表</button>
           `,
     },
     {
       id: "markup",
       num: 4,
-      title: "设置加价倍数与分组范围",
+      title: "定好你的加价倍数（打算赚多少）",
       meta: markupSummary,
       done: step4Done,
       badge: step4Badge,
-      desc: `定价核心步骤：核对默认加价倍数（如 1.5 表示在上游底价基础上加价 50%），按需为不同分组设置差异化加价或排除不想上架的分组。当前配置：${markupSummary}。`,
-      tip: "修改加价倍数后，记得点击页面底部「💾 保存全部配置」生效；若默认倍数已符合预期，也可直接点右侧确认。",
+      desc: `你的卖价 = 上游进价 × 加价倍数（比如填 1.5 就是在上游价格上加价 50%）。你也可以给不同分组设不同加价，或把不想卖的分组屏蔽掉。当前设置：${markupSummary}。`,
+      tip: "改完加价倍数记得点页面底部的「💾 保存并立即生效」；如果觉得现在的默认倍数刚刚好，也可以直接点右边确认。",
       actions: !code
-        ? `<button class="btn btn-ghost btn-sm" type="button" data-action="open-add-upstream">先新增上游</button>`
+        ? `<button class="btn btn-ghost btn-sm" type="button" data-action="open-add-upstream">先添加上游</button>`
         : `
           <button class="btn btn-primary btn-sm" type="button" data-action="ob-goto-pricing">💰 去调加价倍数</button>
-          ${step4Done ? "" : `<button class="btn btn-ghost btn-sm" type="button" data-action="ob-confirm-markup">✅ 确认当前加价</button>`}
+          ${step4Done ? "" : `<button class="btn btn-ghost btn-sm" type="button" data-action="ob-confirm-markup">✅ 就用当前加价</button>`}
         `,
     },
     {
       id: "doc",
       num: 5,
-      title: "外部文档查价与 AI 跟进（可选）",
+      title: "补充网页价目表抓价（可选，没用到直接跳过）",
       meta: docActive
-        ? `已生效 ${feed.count || 0} 个文档价模型${feed.auto_sync ? " · 定时 AI 跟进中" : ""}`
+        ? `已生效 ${feed.count || 0} 个网页价模型${feed.auto_sync ? " · 自动跟进中" : ""}`
         : docSkipped
-          ? "已选择仅使用上游实时 /api/pricing 接口定价"
-          : "仅当上游部分视频/音乐价只写在网页文档里时需要",
+          ? "已跳过（只按上游接口价同步）"
+          : "只有当上游把视频/音乐价写在网页文档里、接口里没写时才需要",
       done: step5Done,
       skipped: docSkipped && !docActive,
       badge: step5Badge,
-      desc: "若上游标准 /api/pricing 已包含全部价格，可直接点「跳过」；若部分模型仅在网页文档标价，请先配好分组 Key，再配置 AI 中转站并按分组在架清单定向查价、开启定时自动跟进。",
+      desc: "如果这家上游所有模型价格都在接口里写清楚了，直接点「跳过」就行；如果有部分视频/音乐只在网页文档里标了价，可以配个抓价 AI 自动去网页查价并双重核对。",
       actions: !code
-        ? `<button class="btn btn-ghost btn-sm" type="button" data-action="open-add-upstream">先新增上游</button>`
+        ? `<button class="btn btn-ghost btn-sm" type="button" data-action="open-add-upstream">先添加上游</button>`
         : `
-          <button class="btn btn-ghost btn-sm" type="button" data-action="open-doc-ai">🤖 配置 AI 中转站</button>
-          <button class="btn btn-primary btn-sm" type="button" data-action="open-doc-feed">📥 导入/解析文档价</button>
+          <button class="btn btn-ghost btn-sm" type="button" data-action="open-doc-ai">🤖 配置抓价 AI</button>
+          <button class="btn btn-primary btn-sm" type="button" data-action="open-doc-feed">📥 导入/抓取网页价目表</button>
           ${docActive
             ? ""
             : docSkipped
               ? `<button class="btn btn-ghost btn-sm" type="button" data-action="ob-unskip-doc">↩ 取消跳过</button>`
-              : `<button class="btn btn-ghost btn-sm" type="button" data-action="ob-skip-doc">⏭️ 跳过（仅用接口价）</button>`}
+              : `<button class="btn btn-ghost btn-sm" type="button" data-action="ob-skip-doc">⏭️ 跳过（不用网页价）</button>`}
         `,
     },
     {
       id: "dry",
       num: 6,
-      title: "首次 Dry-Run 演练（零写入核对）",
-      meta: step6Done ? "已通过只读预览演练" : "正式写入主站前必做：核对分组倍率、底价、协议与拦截项",
+      title: "先试跑预览一次（绝不改主站）",
+      meta: step6Done ? "已试跑通过" : "正式上架前必做：先看看系统准备改成什么价、会不会拦下异常模型",
       done: step6Done,
       badge: step6Badge,
-      desc: "Dry-Run 演练只读不写主站，执行后可在下方「最近一次运行完整明细」和「定价拦截告警」里逐项核对即将生成的渠道与价格。",
+      desc: "点「试跑预览」只会演练一遍，绝不会动你主站的任何配置。跑完往下看「最近一次同步改了什么」，确认价格和渠道都没问题再正式同步。",
       actions: `
-        <button class="btn btn-primary btn-sm" type="button" data-action="ob-run-dry" ${(!users.length || svc.running) ? "disabled" : ""}>🔍 立即预览 (Dry-Run)</button>
+        <button class="btn btn-primary btn-sm" type="button" data-action="ob-run-dry" ${(!users.length || svc.running) ? "disabled" : ""}>🔍 试跑预览（不改主站）</button>
       `,
     },
     {
       id: "go_live",
       num: 7,
-      title: "正式同步并开启定时巡检",
+      title: "同步到主站，并开启自动定时同步",
       meta: step7Done
-        ? "已上线主站且定时巡检自动托管中"
+        ? "已正式上架，正在自动定时同步中"
         : hasRealSync
-          ? "已完成正式同步，还差开启定时巡检自动跟进"
-          : "演练核对无误后写入主站，并恢复定时巡检",
+          ? "已同步到主站，再打开「自动定时同步」就能彻底省心了"
+          : "试跑没问题后，点一下就能上架到主站，再开启自动同步",
       done: step7Done,
       badge: step7Badge,
       desc: !hasRealSync
-        ? "点击「🚀 立即正式同步」将分组倍率、模型底价与渠道写入主站；验收无误后再点「▶ 恢复定时巡检」开启全自动托管。"
+        ? "点「🚀 同步到主站」正式把渠道和价格写入主站；确认上架没问题后，再点「▶ 开启自动定时同步」，以后上游调价就会自动跟进。"
         : !schedRunning
-          ? "已成功完成正式同步！现在点击「▶ 恢复定时巡检」，之后上游调价、上下架或文档改价都会自动跟进。"
-          : "全部开箱步骤已完成！上游渠道与定价已进入全自动巡检托管状态。",
+          ? "已经同步到主站啦！现在点「▶ 开启自动定时同步」，之后上游改价或上下架都会自动帮你跟进。"
+          : "7 步全部搞定！现在可以放手让系统全自动帮你管价格和渠道了。",
       tip: !isManual
-        ? "自动接入模式提醒：正式上线产生实际消费后，可到「⚖️ 对账与止损」核对一次真实账单，再决定是否开启自动止损。"
+        ? "小贴士：全自动上游正式跑起来有了真实订单后，可以去「⚖️ 查账防亏与撤回」查一次账，核对没问题再决定要不要开亏本自动停售。"
         : "",
       actions: `
-        ${!hasRealSync ? `<button class="btn btn-primary btn-sm" type="button" data-action="ob-run-real" ${(!users.length || svc.running) ? "disabled" : ""}>🚀 立即正式同步</button>` : ""}
-        ${!schedRunning ? `<button class="btn ${hasRealSync ? "btn-primary" : "btn-ghost"} btn-sm" type="button" data-action="toggle-sched">▶ 恢复定时巡检</button>` : ""}
-        ${step7Done ? `<button class="btn btn-ghost btn-sm" type="button" data-action="ob-dismiss">✅ 完成并收起引导</button>` : ""}
+        ${!hasRealSync ? `<button class="btn btn-primary btn-sm" type="button" data-action="ob-run-real" ${(!users.length || svc.running) ? "disabled" : ""}>🚀 同步到主站</button>` : ""}
+        ${!schedRunning ? `<button class="btn ${hasRealSync ? "btn-primary" : "btn-ghost"} btn-sm" type="button" data-action="toggle-sched">▶ 开启自动定时同步</button>` : ""}
+        ${step7Done ? `<button class="btn btn-ghost btn-sm" type="button" data-action="ob-dismiss">✅ 全部完成，收起引导</button>` : ""}
       `,
     },
   ];
@@ -1150,7 +1150,7 @@ function renderOnboardingGuide(d) {
   const obSt = loadObState();
 
   if (topBtn) {
-    topBtn.textContent = allDone ? "🧭 开箱引导" : `🧭 开箱引导 (${doneCount}/${totalCount})`;
+    topBtn.textContent = allDone ? "🧭 新手引导" : `🧭 新手引导 (${doneCount}/${totalCount})`;
   }
 
   const shouldShow = obForceOpen || (!obSt.dismissed && !allDone);
@@ -1161,16 +1161,16 @@ function renderOnboardingGuide(d) {
   const curId = firstPending ? firstPending.id : null;
   const expandedId = obExpandedStepId !== null ? obExpandedStepId : curId;
   const curOv = getSelectedUpstreamOverview();
-  const upLabel = curOv ? `${curOv.internal_name} (${curOv.code})` : "尚未添加上游";
+  const upLabel = curOv ? `${curOv.internal_name} (${curOv.code})` : "还没添加上游";
 
   card.innerHTML = `
     <div class="ob-head">
       <div>
-        <h2 class="card-title">🧭 开箱上手引导 <span class="badge ${allDone ? "b-ok" : "b-info"}">${doneCount} / ${totalCount} 步</span></h2>
-        <p class="card-sub">当前引导对象：${esc(upLabel)} · 按顺序完成即可安全上线（点击任意步骤可展开详情）</p>
+        <h2 class="card-title">🧭 新手一步步上手引导 <span class="badge ${allDone ? "b-ok" : "b-info"}">已完成 ${doneCount} / ${totalCount} 步</span></h2>
+        <p class="card-sub">当前正在配置：${esc(upLabel)} · 照着从上往下点就能安全上线（点任意一步都能展开看说明）</p>
       </div>
       <div class="btn-row">
-        <button class="btn btn-ghost btn-xs" type="button" data-action="ob-dismiss">隐藏引导</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-action="ob-dismiss">先收起来</button>
       </div>
     </div>
     <div class="ob-progress-wrap">
@@ -1219,14 +1219,14 @@ function renderLastRunDetails(up) {
   const detEl = $("lastRunDetails");
   const subEl = $("lastRunSummarySub");
   if (!up || !up.latest_run) {
-    subEl.textContent = "尚无历史运行记录，可点击上方「立即预览」获取最新分组与价格差异";
-    detEl.innerHTML = `<div class="empty">暂无运行明细</div>`;
+    subEl.textContent = "还没跑过同步，点上面「试跑预览（不改主站）」看一眼会改哪些内容";
+    detEl.innerHTML = `<div class="empty">暂无记录</div>`;
     return;
   }
   const r = up.latest_run;
   const trig = TRIGGER_LABELS[up.latest_trigger] || up.latest_trigger || "同步";
-  const writes = (r.writes || []).length ? r.writes.join(", ") : "无";
-  subEl.textContent = `${fmtTime(up.latest_time)} | ${r.dry_run ? "DRY-RUN 预览" : (r.force ? "强制同步 (--force)" : trig)} | 状态: ${STATUS_LABELS[r.status] || r.status} | 写入: ${writes}`;
+  const writes = (r.writes || []).length ? r.writes.join(", ") : "未改动主站";
+  subEl.textContent = `${fmtTime(up.latest_time)} | ${r.dry_run ? "试跑预览（未改主站）" : (r.force ? "强行同步" : trig)} | 结果: ${STATUS_LABELS[r.status] || r.status} | 改动: ${writes}`;
 
   const sections = [];
   const grChanges = r.group_ratio_changes || (r.changes || []).filter((x) => x[0] === "GroupRatio").map((x) => [x[1], x[2], x[3]]);
@@ -1287,11 +1287,11 @@ function renderLastRunDetails(up) {
   }
 
   if (grChanges.length) {
-    sections.push(`<div class="mb-10"><strong>📐 分组倍率更新 GroupRatio (${grChanges.length})</strong>` +
+    sections.push(`<div class="mb-10"><strong>📐 分组倍率变动 (${grChanges.length})</strong>` +
       grChanges.map(([g, o, n]) => `<div class="alert-item info"><span><strong>${esc(g)}</strong>: ${esc(o ?? "新增")} → <strong>${esc(n)}</strong></span></div>`).join("") + `</div>`);
   }
   if (mpChanges.length) {
-    sections.push(`<div class="mb-10"><strong>💰 模型底价更新 (${mpChanges.length})</strong>` +
+    sections.push(`<div class="mb-10"><strong>💰 模型价格变动 (${mpChanges.length})</strong>` +
       mpChanges.map(([opt, m, o, n]) => `<div class="alert-item info"><span>[${esc(opt)}] <strong>${esc(m)}</strong>: ${esc(o ?? "新增")} → <strong>${esc(n)}</strong></span></div>`).join("") + `</div>`);
   }
   if (chChanges.length) {
@@ -1299,31 +1299,31 @@ function renderLastRunDetails(up) {
       chChanges.map((x) => `<div class="alert-item info"><span>${esc(x)}</span></div>`).join("") + `</div>`);
   }
   if (renames.length) {
-    sections.push(`<div class="mb-10"><strong>✏️ 在线改名迁移 (${renames.length})</strong>` +
+    sections.push(`<div class="mb-10"><strong>✏️ 改名迁移 (${renames.length})</strong>` +
       renames.map(([kind, orig, oldN, newN]) => `<div class="alert-item info"><span>[${esc(kind)}] ${esc(orig)}: ${esc(oldN)} → <strong>${esc(newN)}</strong></span></div>`).join("") + `</div>`);
   }
   if (waiting.length) {
-    sections.push(`<div class="mb-10"><strong>🔑 待录入 API Key 分组 (${waiting.length})</strong><div class="alert-item warn"><span>${esc(waiting.join("、"))}（录入对应分组 Key 后即可自动上线）</span></div></div>`);
+    sections.push(`<div class="mb-10"><strong>🔑 还没填 Key 的分组 (${waiting.length})</strong><div class="alert-item warn"><span>${esc(waiting.join("、"))}（去「分组、密钥与改名」填好 Key 就能自动上架）</span></div></div>`);
   }
   if (missingGroups.length) {
-    sections.push(`<div class="mb-10"><strong>⏳ 上游暂缺分组 (${missingGroups.length})</strong><div class="alert-item warn"><span>${esc(missingGroups.join("、"))}</span></div></div>`);
+    sections.push(`<div class="mb-10"><strong>⏳ 上游暂时找不到的分组 (${missingGroups.length})</strong><div class="alert-item warn"><span>${esc(missingGroups.join("、"))}</span></div></div>`);
   }
   if (frozen.length) {
-    sections.push(`<div class="mb-10"><strong>🛡️ 熔断 / 护栏冻结 (${frozen.length})</strong>` +
+    sections.push(`<div class="mb-10"><strong>🛡️ 触发暴涨暴跌保护已暂停 (${frozen.length})</strong>` +
       frozen.map((x) => `<div class="alert-item danger"><span>[${esc(x[0])}] ${esc(x[1])}</span></div>`).join("") + `</div>`);
   }
   if (protocolHints.length) {
-    sections.push(`<div class="mb-10"><strong>🔌 原生协议提示 (${protocolHints.length})</strong>` +
+    sections.push(`<div class="mb-10"><strong>🔌 接口协议提醒 (${protocolHints.length})</strong>` +
       protocolHints.map((x) => `<div class="alert-item info"><span>${esc(x)}</span></div>`).join("") + `</div>`);
   }
   if (warnings.length) {
-    sections.push(`<div><strong>ℹ️ 提醒 (${warnings.length})</strong>` +
+    sections.push(`<div><strong>ℹ️ 温馨提醒 (${warnings.length})</strong>` +
       warnings.map((x) => `<div class="alert-item warn"><span>${esc(x)}</span></div>`).join("") + `</div>`);
   }
 
   detEl.innerHTML = sections.length
     ? sections.join("")
-    : `<div class="empty">本轮全部受管分组与模型与上游完全一致，无任何变动 ✅</div>`;
+    : `<div class="empty">这次检查所有价格和渠道都和上游一致，不用改任何东西 ✅</div>`;
 }
 
 const CHANNEL_TYPE_LABELS = {
@@ -1363,18 +1363,18 @@ function renderGroupsAndModels(up, curOv, forceGroups = false) {
 
   if (!keepGroupsDom) {
     if (!rows.length) {
-      gWrap.innerHTML = `<div class="empty">没有匹配的分组。可先点击「立即预览」读取上游最新分组清单。</div>`;
+      gWrap.innerHTML = `<div class="empty">暂时没有分组列表。先回首页点一次「试跑预览」或点上方「拉取主站与上游最新状态」就能看到。</div>`;
     } else {
       gWrap.innerHTML = `
         <table>
           <thead>
             <tr>
-              <th>上游原始分组</th>
-              <th>API Key 状态</th>
-              <th>主站分组键名</th>
+              <th>上游分组名</th>
+              <th>密钥状态</th>
+              <th>主站分组名</th>
               <th>主站渠道名</th>
-              <th>上线模型</th>
-              <th>目标倍率</th>
+              <th>已上架模型</th>
+              <th>主站倍率</th>
               <th>渠道协议</th>
               <th>状态</th>
               <th>操作</th>
@@ -1383,8 +1383,8 @@ function renderGroupsAndModels(up, curOv, forceGroups = false) {
           <tbody>
             ${rows.map((r) => {
               const stText = r.excluded
-                ? "已排除"
-                : (STATUS_LABELS[r.state] || (!r.count ? "暂不可用" : r.saved ? "待同步" : manual ? "待录密" : "待建Key"));
+                ? "已屏蔽"
+                : (STATUS_LABELS[r.state] || (!r.count ? "暂不可用" : r.saved ? "待同步" : manual ? "待填 Key" : "待自动建 Key"));
               const stCls = r.state === "enabled"
                 ? "b-ok"
                 : r.state === "disabled_by_loss"
@@ -1393,8 +1393,8 @@ function renderGroupsAndModels(up, curOv, forceGroups = false) {
                     ? "b-muted"
                     : "b-warn";
               const keyBadge = r.saved
-                ? `<span class="badge b-ok">${r.key_source === "auto_created" ? "自动已存" : "手工已存"}</span>`
-                : `<span class="badge b-warn">未录入</span>`;
+                ? `<span class="badge b-ok">${r.key_source === "auto_created" ? "自动已存" : "已填好"}</span>`
+                : `<span class="badge b-warn">还没填</span>`;
               const hasOverride = Object.prototype.hasOwnProperty.call(overridesMap, r.group);
               const overrideVal = hasOverride ? Number(overridesMap[r.group]) : null;
               const dec = r.channel_type_decision || null;
@@ -1417,7 +1417,7 @@ function renderGroupsAndModels(up, curOv, forceGroups = false) {
                     : "支持原生协议";
                 subHint = `<div class="type-cell-hint" title="${esc(r.protocol_hint)}">${esc(suggest)}</div>`;
               } else if (hasOverride) {
-                subHint = `<div class="type-cell-hint is-override">人工覆盖</div>`;
+                subHint = `<div class="type-cell-hint is-override">已手动指定</div>`;
               }
               return `
                 <tr>
@@ -1443,9 +1443,9 @@ function renderGroupsAndModels(up, curOv, forceGroups = false) {
                   <td><span class="badge ${stCls}">${esc(stText)}</span></td>
                   <td>
                     <div class="btn-row">
-                      <button class="btn btn-ghost btn-xs" type="button" data-action="open-group-secret" data-group="${esc(r.group)}">${r.saved ? "更换 Key" : "录入 Key"}</button>
-                      ${r.local ? `<button class="btn btn-ghost btn-xs" type="button" data-action="open-rename" data-kind="group" data-origin="${esc(r.group)}" data-current="${esc(r.local)}">改分组名</button>` : ""}
-                      <button class="btn btn-ghost btn-xs" type="button" data-action="toggle-exclude-group" data-group="${esc(r.group)}">${r.excluded ? "恢复" : "排除"}</button>
+                      <button class="btn btn-ghost btn-xs" type="button" data-action="open-group-secret" data-group="${esc(r.group)}">${r.saved ? "换 Key" : "填 Key"}</button>
+                      ${r.local ? `<button class="btn btn-ghost btn-xs" type="button" data-action="open-rename" data-kind="group" data-origin="${esc(r.group)}" data-current="${esc(r.local)}">改名</button>` : ""}
+                      <button class="btn btn-ghost btn-xs" type="button" data-action="toggle-exclude-group" data-group="${esc(r.group)}">${r.excluded ? "恢复" : "屏蔽"}</button>
                     </div>
                   </td>
                 </tr>
@@ -1485,17 +1485,17 @@ function renderGroupsAndModels(up, curOv, forceGroups = false) {
   }
 
   if (!mRows.length) {
-    mWrap.innerHTML = `<div class="empty">暂无匹配已上线的受管模型（先完成正式同步后可在此核对扣费与在线改名）。</div>`;
+    mWrap.innerHTML = `<div class="empty">还没有已上架的模型（完成一次「同步到主站」后就能在这里对比进价和卖价、以及改名）。</div>`;
   } else {
     mWrap.innerHTML = `
       <table>
         <thead>
           <tr>
-            <th>上游原始模型名</th>
-            <th>当前主站模型名</th>
-            <th>所属上游分组</th>
-            <th>上游最终扣费</th>
-            <th>主站最终扣费</th>
+            <th>上游模型原名</th>
+            <th>主站展示名</th>
+            <th>所在分组</th>
+            <th>上游进价</th>
+            <th>主站卖价</th>
             <th>操作</th>
           </tr>
         </thead>
@@ -1510,7 +1510,7 @@ function renderGroupsAndModels(up, curOv, forceGroups = false) {
               <td>${renderPriceLines(pItems, "up")}</td>
               <td>${renderPriceLines(pItems, "dm")}</td>
               <td>
-                <button class="btn btn-ghost btn-xs" type="button" data-action="open-rename" data-kind="model" data-origin="${esc(orig)}" data-current="${esc(info.name)}">在线改名</button>
+                <button class="btn btn-ghost btn-xs" type="button" data-action="open-rename" data-kind="model" data-origin="${esc(orig)}" data-current="${esc(info.name)}">改名</button>
               </td>
             </tr>
           `;
@@ -1539,25 +1539,25 @@ function renderBillingTab(up, curOv) {
 
   const manual = curOv.access_mode === "manual";
   if (manual) {
-    actBar.innerHTML = `<span class="badge b-muted">手工接入 · 自动止损不可用</span>`;
-    notice.innerHTML = `<div class="alert-item warn mb-10"><span>当前上游为「手工接入模式」（未开放系统访问令牌），无法获取完整上游账单；自动对账与自动止损已自动关闭，确保不会因缺失账单误杀渠道。</span></div>`;
-    billsEl.innerHTML = `<div class="empty">手工接入上游不支持账单对账。</div>`;
+    actBar.innerHTML = `<span class="badge b-muted">手动填 Key 模式 · 暂不支持查账</span>`;
+    notice.innerHTML = `<div class="alert-item warn mb-10"><span>这家上游用的是「手动填分组 Key 模式」（没给系统令牌），拿不到上游后台的消费账单，所以自动查账和亏本自动下架已自动关闭，不用担心误关渠道。</span></div>`;
+    billsEl.innerHTML = `<div class="empty">手动填 Key 模式无法拉取上游账单。</div>`;
   } else {
     const stopOn = Boolean(curOv.auto_disable_on_severe_loss);
     actBar.innerHTML = `
-      <span class="badge ${stopOn ? "b-err" : "b-ok"}">${stopOn ? "自动止损已开启" : "当前仅告警（未开启自动止损）"}</span>
-      <button class="btn ${stopOn ? "btn-ghost" : "btn-warn"} btn-sm" type="button" data-action="toggle-stop">${stopOn ? "关闭自动止损" : "开启自动止损"}</button>
-      <button class="btn btn-primary btn-sm" type="button" data-action="run-billing">📊 立即对账</button>
+      <span class="badge ${stopOn ? "b-err" : "b-ok"}">${stopOn ? "亏本自动停售已开启" : "当前只提醒（不会自动停售）"}</span>
+      <button class="btn ${stopOn ? "btn-ghost" : "btn-warn"} btn-sm" type="button" data-action="toggle-stop">${stopOn ? "关闭亏本自动停售" : "开启亏本自动停售"}</button>
+      <button class="btn btn-primary btn-sm" type="button" data-action="run-billing">📊 马上查一次账</button>
     `;
     notice.innerHTML = "";
     const bills = up.bills || [];
     if (!bills.length) {
-      billsEl.innerHTML = `<div class="alert-item info"><span>尚无对账记录。请先点击「立即对账」核准实际消费口径，确认无误后再决定是否开启自动止损。</span></div>`;
+      billsEl.innerHTML = `<div class="alert-item info"><span>还没有查账记录。等有了真实订单后，点右上角「马上查一次账」核对清楚，再决定要不要开亏本自动停售。</span></div>`;
     } else {
       billsEl.innerHTML = bills.map((b, idx) => `
         <details class="bill-details" ${idx === 0 ? "open" : ""}>
           <summary>
-            ${esc(fmtTime(b.window_end))} | 成本 ${esc(fmtMoney(b.total_upstream_usd))} · 实收 ${esc(fmtMoney(b.total_local_usd))} · 毛利 ${esc(fmtMoney(b.total_profit_usd))}
+            ${esc(fmtTime(b.window_end))} | 进货花费 ${esc(fmtMoney(b.total_upstream_usd))} · 主站实收 ${esc(fmtMoney(b.total_local_usd))} · 赚了 ${esc(fmtMoney(b.total_profit_usd))}
             | <span class="badge ${b.anomaly_count > 0 ? "b-err" : "b-ok"}">${b.status === "partial" ? "部分分组" : "异常 " + b.anomaly_count + " 项"}</span>
           </summary>
           ${(b.items && b.items.length) ? `
@@ -1565,7 +1565,7 @@ function renderBillingTab(up, curOv) {
               <table>
                 <thead>
                   <tr>
-                    <th>上游分组</th><th>本地模型</th><th>上游/本地请求</th><th>上游成本</th><th>本地实收</th><th>毛利</th><th>实际/目标倍率</th><th>结果</th>
+                    <th>上游分组</th><th>主站模型</th><th>上游/主站订单数</th><th>进货花费</th><th>主站实收</th><th>利润</th><th>实际/目标加价</th><th>结果</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1584,7 +1584,7 @@ function renderBillingTab(up, curOv) {
                 </tbody>
               </table>
             </div>
-          ` : `<div class="empty">该时间窗内无消费记录</div>`}
+          ` : `<div class="empty">这段时间里没有消费订单</div>`}
         </details>
       `).join("");
     }
@@ -1593,12 +1593,12 @@ function renderBillingTab(up, curOv) {
   // 止损隔离列表
   const losses = up.losses || [];
   if (!losses.length) {
-    lossesEl.innerHTML = `<div class="empty">当前没有被止损隔离的模型或渠道 ✅</div>`;
+    lossesEl.innerHTML = `<div class="empty">太棒了，目前没有因亏本被停售的模型 ✅</div>`;
   } else {
     lossesEl.innerHTML = `
       <table>
         <thead>
-          <tr><th>隔离时间</th><th>上游分组</th><th>原始模型</th><th>本地模型</th><th>状态</th><th>操作</th></tr>
+          <tr><th>停售时间</th><th>上游分组</th><th>上游原名</th><th>主站模型名</th><th>状态</th><th>操作</th></tr>
         </thead>
         <tbody>
           ${losses.map((x) => `
@@ -1607,8 +1607,8 @@ function renderBillingTab(up, curOv) {
               <td>${esc(x.upstream_group)}</td>
               <td><strong>${esc(x.upstream_model)}</strong></td>
               <td>${esc(x.local_model)}</td>
-              <td><span class="badge ${x.applied_to_remote ? "b-err" : "b-warn"}">${x.applied_to_remote ? "已下架隔离" : "等待重试下架"}</span></td>
-              <td><button class="btn btn-warn btn-xs" type="button" data-action="release-loss" data-id="${esc(x.id)}" data-group="${esc(x.upstream_group)}" data-model="${esc(x.upstream_model)}">解除隔离</button></td>
+              <td><span class="badge ${x.applied_to_remote ? "b-err" : "b-warn"}">${x.applied_to_remote ? "已停售下架" : "等待下架"}</span></td>
+              <td><button class="btn btn-warn btn-xs" type="button" data-action="release-loss" data-id="${esc(x.id)}" data-group="${esc(x.upstream_group)}" data-model="${esc(x.upstream_model)}">恢复上架</button></td>
             </tr>
           `).join("")}
         </tbody>
@@ -1619,12 +1619,12 @@ function renderBillingTab(up, curOv) {
   // 受管价格快照与键级回滚
   const snaps = up.snapshots || [];
   if (!snaps.length) {
-    snapsEl.innerHTML = `<div class="empty">暂无受管价格快照历史（完成正式同步写入后自动生成）。</div>`;
+    snapsEl.innerHTML = `<div class="empty">还没有改价备份（正式同步改过价格后会自动留底）。</div>`;
   } else {
     snapsEl.innerHTML = `
       <table>
         <thead>
-          <tr><th>快照 ID</th><th>时间</th><th>选项名称</th><th>受管键变动</th><th>操作</th></tr>
+          <tr><th>备份编号</th><th>时间</th><th>修改位置</th><th>变动内容</th><th>操作</th></tr>
         </thead>
         <tbody>
           ${snaps.map((s) => `
@@ -1635,8 +1635,8 @@ function renderBillingTab(up, curOv) {
               <td>${esc(s.count)} 项（${esc(s.keys.slice(0, 4).join(", "))}${s.keys.length > 4 ? " …" : ""}）</td>
               <td>
                 ${s.rollbackable
-                  ? `<button class="btn btn-ghost btn-xs" type="button" data-action="rollback-snap" data-id="${esc(s.snapshot_id)}" data-opt="${esc(s.option_name)}">受管键级回滚</button>`
-                  : `<span class="text-muted text-sm">新增/删除项不支持回滚</span>`}
+                  ? `<button class="btn btn-ghost btn-xs" type="button" data-action="rollback-snap" data-id="${esc(s.snapshot_id)}" data-opt="${esc(s.option_name)}">一键撤回</button>`
+                  : `<span class="text-muted text-sm">新增/删除项不能撤回</span>`}
               </td>
             </tr>
           `).join("")}
@@ -1702,14 +1702,14 @@ async function discoverLive(silent = false) {
     discoveredData = await api("/api/discover" + query);
     renderDiscoverPanel();
     if (dashboardData) renderOnboardingGuide(dashboardData);
-    if (!silent) toast("已拉取最新主站渠道与实时分组倍率", "ok");
+    if (!silent) toast("已拉取主站与上游的最新状态", "ok");
   } catch (err) {
     if (!silent) toast("拉取失败: " + err.message, "err");
   } finally {
     discoverInFlight = false;
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "🔎 拉取主站渠道与实时分组倍率";
+      btn.textContent = "🔎 拉取主站与上游最新状态";
     }
   }
 }
@@ -1794,8 +1794,8 @@ function openUpstreamModal(isAdd, targetCode = "") {
   const users = (dashboardData && dashboardData.overview && dashboardData.overview.users) || [];
   const u = isAdd ? {} : (users.find((x) => x.code === (targetCode || selectedCode)) || {});
   openModal(
-    isAdd ? "新增上游线路" : `编辑上游 · ${u.internal_name || u.code}`,
-    "保存上游设置",
+    isAdd ? "添加上游货源站" : `修改上游 · ${u.internal_name || u.code}`,
+    "保存上游",
     async () => {
       const payload = {
         revision: configRevision,
@@ -1809,7 +1809,7 @@ function openUpstreamModal(isAdd, targetCode = "") {
         enabled: enabledChk.checked,
       };
       if (!isAdd && (payload.base_url !== u.base_url || payload.user_id !== u.user_id || payload.access_mode !== u.access_mode)) {
-        if (!confirm("修改站点域名、账号 ID 或接入方式后，系统会暂停该上游并清除原有加密凭据（需重新录密），现有渠道不会自动关闭。确定修改？")) {
+        if (!confirm("修改上游网址、账号 ID 或接入方式后，为了安全会自动暂停这个上游并清空旧密钥（需要重新填一次密钥），主站已有渠道不会被误关。确定修改吗？")) {
           return false;
         }
         payload.confirm_identity = true;
@@ -1817,35 +1817,35 @@ function openUpstreamModal(isAdd, targetCode = "") {
       await api(isAdd ? "/add" : "/edit", { method: "POST", body: JSON.stringify(payload) });
       selectedCode = payload.code;
       discoveredData = null;
-      return payload.confirm_identity ? "已保存并暂停，请重新录入凭据后再启用。" : "上游配置已保存。";
+      return payload.confirm_identity ? "已保存并暂停，请重新填入密钥后再启用。" : "上游设置已保存！";
     },
     {
       showRemove: !isAdd,
       onRemove: () => {
-        openModal(`移除上游 · ${u.internal_name}`, "确认移除并停用渠道", async () => {
+        openModal(`删除上游 · ${u.internal_name}`, "确认删除并停用渠道", async () => {
           await api("/remove", {
             method: "POST",
             body: JSON.stringify({ revision: configRevision, code: u.code, confirm_code: confirmInput.value.trim() }),
           });
           selectedCode = "";
           discoveredData = null;
-          return `已移除上游 ${u.code}，受管渠道已安全停用。`;
+          return `已删除上游 ${u.code}，主站对应渠道已安全停用。`;
         });
-        addModalNote("将停用该上游在主站的所有受管渠道，清除总控台加密凭据，若开启前台联动则同步撤下菜单。历史台账保留，不会删除上游站点的 Key。");
-        const confirmInput = addModalField(`请输入上游代号 ${u.code} 确认移除`, "");
+        addModalNote("会停用这个上游在你主站上的所有自动托管渠道，并清空已保存的密钥；不会删除你在上游网站自己建的 Key。");
+        const confirmInput = addModalField(`请输入代号 ${u.code} 确认删除`, "");
       },
     }
   );
-  const cInput = addModalField("中性短代号（如 s2，保存后固定，勿含上游品牌词）", u.code || "");
+  const cInput = addModalField("简短代号（如 s2，保存后不可改，建议别写上游真名）", u.code || "");
   cInput.readOnly = !isAdd;
-  const internalInput = addModalField("内部备注（仅总控台自看，绝不写入主站）", u.internal_name || "");
-  const pubInput = addModalField("对外名称（如 线路2，写入主站渠道名）", u.public_name || "");
-  const urlInput = addModalField("上游站点地址（HTTPS 域名）", u.base_url || "", null, "url");
+  const internalInput = addModalField("你自己的备注名（只给自己看，绝不显示给客户）", u.internal_name || "");
+  const pubInput = addModalField("对外展示名（如 线路2，会显示在主站渠道名里）", u.public_name || "");
+  const urlInput = addModalField("上游中转站网址（https:// 开头）", u.base_url || "", null, "url");
   const modeSel = addModalField("接入方式", u.access_mode || "manual", [
-    ["manual", "手工录入各分组 sk- Key（无需系统令牌）"],
-    ["auto", "系统令牌全自动建 Key + 账单对账"],
+    ["manual", "手动填入各分组的 sk- Key（上游没开系统令牌选这个）"],
+    ["auto", "填系统令牌全自动建 Key + 自动查账"],
   ]);
-  const uidInput = addModalField("上游用户 ID（仅自动接入必填）", u.user_id || "");
+  const uidInput = addModalField("你在上游的账号 ID（只有全自动模式需要填）", u.user_id || "");
   const syncUidReq = () => {
     const manual = modeSel.value === "manual";
     uidInput.parentElement.classList.toggle("hidden", manual);
@@ -1853,11 +1853,11 @@ function openUpstreamModal(isAdd, targetCode = "") {
   };
   modeSel.addEventListener("change", syncUidReq);
   syncUidReq();
-  const markupInput = addModalField("默认加价倍数（1.5 表示加价 50%）", u.default_markup ?? 1.5, null, "number");
+  const markupInput = addModalField("默认加价倍数（填 1.5 就是在上游进价上加价 50%）", u.default_markup ?? 1.5, null, "number");
   markupInput.step = "any";
   markupInput.min = "0.01";
-  const enabledChk = addModalField("启用此上游参与同步", u.enabled ?? true, null, "checkbox");
-  addModalNote("暂停只停止同步，不会关闭主站已有渠道。重新启用后需重新核准自动止损。");
+  const enabledChk = addModalField("启用这个上游参与自动同步", u.enabled ?? true, null, "checkbox");
+  addModalNote("取消启用只是暂停同步，不会关掉你主站已经在跑的渠道。");
 }
 
 function openSecretModal(group = "", isAccess = false, targetCode = "") {
@@ -1873,13 +1873,13 @@ function openSecretModal(group = "", isAccess = false, targetCode = "") {
   const allGroups = [...new Set([...rows.map((r) => r.group), ...discoveredGroups, ...(group ? [group] : [])])];
 
   openModal(
-    isAccess ? `录入系统令牌 · ${u.internal_name}` : `加密录入分组 API Key · ${u.internal_name}`,
-    "AES-256-GCM 加密保存",
+    isAccess ? `填入上游系统令牌 · ${u.internal_name}` : `填入分组 API Key · ${u.internal_name}`,
+    "加密保存",
     async () => {
       const g = isAccess ? "" : (groupCtrl.value || "").trim();
       const val = secretInput.value.trim();
-      if (!isAccess && !g) throw new Error("请填写或选择上游原始分组名");
-      if (!val) throw new Error("请输入凭据内容");
+      if (!isAccess && !g) throw new Error("请先选择或填写上游分组名");
+      if (!val) throw new Error("请粘贴密钥内容");
       await api("/secret", {
         method: "POST",
         body: JSON.stringify({
@@ -1891,7 +1891,7 @@ function openSecretModal(group = "", isAccess = false, targetCode = "") {
         }),
       });
       secretInput.value = "";
-      return (g || "系统令牌") + " 已加密保存（绑定站点与分组身份）。";
+      return (g || "系统令牌") + " 已高强度加密保存！";
     }
   );
   addModalNote(`${u.internal_name} (${u.code}) · ${u.base_url}`);
@@ -1900,32 +1900,32 @@ function openSecretModal(group = "", isAccess = false, targetCode = "") {
     if (allGroups.length) {
       const opts = allGroups.map((g) => {
         const saved = rows.some((r) => r.group === g && r.saved);
-        return [g, g + (saved ? "（已保存，将覆盖）" : "")];
+        return [g, g + (saved ? "（已填过，再填会覆盖）" : "")];
       });
-      groupCtrl = addModalField("上游原始分组", group || allGroups[0], opts);
+      groupCtrl = addModalField("选择上游分组", group || allGroups[0], opts);
     } else {
-      groupCtrl = addModalField("上游原始分组名（可先点击预览获取分组清单）", group || "");
+      groupCtrl = addModalField("上游分组名（可先去「分组、密钥与改名」拉一次列表）", group || "");
     }
   }
   const secretInput = addModalField(
-    isAccess ? "系统 Access Token" : "上游分组专属 API Key（必须 sk- 开头）",
+    isAccess ? "上游系统令牌（Access Token）" : "这个分组对应的 sk- API Key",
     "",
     null,
     "password"
   );
-  addModalNote("使用 AES-256-GCM + 域名/账号/分组 AAD 加密落库，保存后绝不回显明文。系统会自动通过 /v1/models 核验 Key 可用模型是否与所选分组一致。");
+  addModalNote("密钥会高强度加密保存，保存后不会再显示明文。点保存时系统会自动帮你检查这个 Key 属不属于选中的分组，防止贴串。");
 }
 
 function openRenameModal(kind, origin, currentName) {
   const u = getSelectedUpstreamOverview();
   if (!u) return;
   openModal(
-    kind === "group" ? "在线修改主站分组键名" : "在线修改主站模型名",
-    "预检防碰撞并无缝同步",
+    kind === "group" ? "修改主站里的分组名" : "修改主站里的模型名",
+    "检查防重名并同步修改",
     async () => {
       const val = nameInput.value.trim();
-      if (val === currentName) throw new Error("新名称与当前名称相同，请输入不同名称或留空恢复默认前缀。");
-      if (!confirm(`确定将 ${currentName} 改为 ${val || "默认前缀名称"} 吗？\n系统会先预检碰撞，再按“先写新价→切渠道与菜单→清旧价”顺序无缝同步，并保留后台手工修改过的渠道名。`)) {
+      if (val === currentName) throw new Error("新名字和现在一样，请换个名字，或留空恢复默认前缀。");
+      if (!confirm(`确定把「${currentName}」改成「${val || "默认带前缀的名字"}」吗？\n系统会先检查有没有撞名，再平滑切换价格和渠道，不会弄断在线服务。`)) {
         return false;
       }
       const res = await api("/rename", {
@@ -1941,23 +1941,23 @@ function openRenameModal(kind, origin, currentName) {
       });
       discoveredData = null;
       return res.report && res.report.status === "ok"
-        ? "改名成功并已回读确认！"
-        : "配置已保存，同步存在保护或告警，请查看明细。";
+        ? "改名成功，已同步到主站！"
+        : "配置已保存，同步有提示或保护拦截，请去首页看明细。";
     }
   );
-  addModalNote(`上游原名：${origin}　|　当前主站名：${currentName}`);
-  const nameInput = addModalField("新主站名称（留空可恢复默认前缀）", currentName);
+  addModalNote(`上游原名：${origin}　|　现在主站名：${currentName}`);
+  const nameInput = addModalField("改成什么名字（留空则恢复默认前缀）", currentName);
   nameInput.required = false;
   nameInput.maxLength = kind === "group" ? 64 : 128;
   if (kind === "model") {
     const quickBtn = document.createElement("button");
     quickBtn.type = "button";
     quickBtn.className = "btn btn-ghost btn-sm mb-8";
-    quickBtn.textContent = "一键填入上游原名（去前缀）";
+    quickBtn.textContent = "一键填入上游原名（去掉前缀）";
     quickBtn.addEventListener("click", () => { nameInput.value = origin; });
     $("modalFields").appendChild(quickBtn);
   }
-  addModalNote("若已上线分组/模型被老客户 API Key 绑定，改名后请提醒客户切换。");
+  addModalNote("提示：如果老客户的程序已经写死了旧名字，改名后记得通知他们换新名字。");
 }
 
 function openResolveBlockedModal(model) {
@@ -1985,7 +1985,7 @@ function openResolveBlockedModal(model) {
   if (hasTieredExpr) defaultPriceKind = "tiered_expr";
   else if (det.api_quota_type === 0 && Number(det.api_model_ratio) > 0) defaultPriceKind = "token_ratio";
 
-  openModal(`修复并重上架 · ${model}`, "预检并一键重上架", async () => {
+  openModal(`修复并上架 · ${model}`, "检查并上架", async () => {
     const strategy = stratSel.value;
     const payload = {
       code: u.code,
@@ -2061,15 +2061,15 @@ function openResolveBlockedModal(model) {
 
   const stratWrap = document.createElement("div");
   stratWrap.className = "field";
-  stratWrap.innerHTML = `<label>选择修复方式</label>`;
+  stratWrap.innerHTML = `<label>怎么解决？选一种方式</label>`;
   const stratSel = document.createElement("select");
   [
-    ["manual_price", "填入人工核实后的实际价格（最通用，解决未核实价/阶梯价冲突）"],
-    ["unprefix", "去前缀使用上游原名（解决主站 New API u(...) 任务参数视频模型拦截）"],
-    ["modality", "修正模型模态后重新自动解析（解决模态误判）"],
-    ["markup", "调高单模型专属加价倍数（解决折算后低于最低底价）"],
-    ["clear_model_markup", "清除冲突的单模型加价倍数（回归分组默认加价）"],
-    ["unlock", "从锁定列表 (locked_models) 解锁并重上架"],
+    ["manual_price", "手动填入核实过的真实进价（最通用）"],
+    ["unprefix", "去掉前缀直接用上游原名（解决部分视频模型不能带前缀的问题）"],
+    ["modality", "纠正模型类型（比如画图被认成了聊天）后重新识别"],
+    ["markup", "调高这个模型的加价倍数（解决卖价低于底线的问题）"],
+    ["clear_model_markup", "取消这个模型的单独加价（改成跟分组加价一致）"],
+    ["unlock", "从「锁价名单」里移出来，恢复自动同步"],
   ].forEach(([v, t]) => stratSel.add(new Option(t, v)));
   stratSel.value = defaultStrategy;
   stratWrap.appendChild(stratSel);
@@ -2285,16 +2285,16 @@ function openResolveBlockedModal(model) {
 
 const DOC_CAT_LABELS = {
   video: "视频",
-  audio: "音频/音乐",
-  image: "图像",
-  text: "文本",
+  audio: "音乐/语音",
+  image: "画图",
+  text: "聊天",
 };
 
 const DOC_BILLING_LABELS = {
-  per_request: "按次",
-  per_second: "按秒",
-  per_second_res: "分辨率按秒",
-  token_ratio: "Token倍率",
+  per_request: "按次收费",
+  per_second: "按秒收费",
+  per_second_res: "按清晰度每秒",
+  token_ratio: "按字数计费",
 };
 
 function renderDocFeed(up, docAi) {
@@ -2310,13 +2310,13 @@ function renderDocFeed(up, docAi) {
   if (aiBadge) {
     if (docAi && docAi.key_set) {
       aiBadge.className = "badge b-ok";
-      aiBadge.textContent = `AI中转站: ${docAi.model} (${docAi.key_source === "env" ? "环境变量" : "已加密"})`;
+      aiBadge.textContent = `抓价AI: ${docAi.model} (${docAi.key_source === "env" ? "环境变量" : "已加密"})`;
     } else if (docAi && docAi.key_mismatch) {
       aiBadge.className = "badge b-err";
-      aiBadge.textContent = "AI中转站: 密文域名不匹配";
+      aiBadge.textContent = "抓价AI: 换了网址需重填 Key";
     } else {
       aiBadge.className = "badge b-muted";
-      aiBadge.textContent = "AI中转站: 未配置";
+      aiBadge.textContent = "抓价AI: 还没配";
     }
   }
 
@@ -2324,14 +2324,14 @@ function renderDocFeed(up, docAi) {
   const autoOn = Boolean(feed && feed.auto_sync);
   if (autoBadge) {
     autoBadge.className = autoOn ? "badge b-ok" : "badge b-muted";
-    autoBadge.textContent = autoOn ? "定时AI跟进: 运行中" : "定时AI跟进: 关闭";
+    autoBadge.textContent = autoOn ? "自动跟进网页价: 运行中" : "自动跟进网页价: 关闭";
   }
   if (autoBtn) {
-    autoBtn.textContent = autoOn ? "⏸ 关闭定时AI跟进" : "🔁 开启定时AI跟进";
+    autoBtn.textContent = autoOn ? "⏸ 关闭自动跟进网页价" : "🔁 开启自动跟进网页价";
   }
   if (alertBox) {
     if (feed && feed.last_error) {
-      alertBox.textContent = "最近一次 AI 文档巡检提示：" + feed.last_error;
+      alertBox.textContent = "最近一次自动抓网页价提醒：" + feed.last_error;
       alertBox.classList.remove("hidden");
     } else {
       alertBox.classList.add("hidden");
@@ -2341,30 +2341,30 @@ function renderDocFeed(up, docAi) {
   if (!feed || !feed.exists || !(feed.items || []).length) {
     clearBtn.classList.toggle("hidden", !(feed && feed.exists));
     sub.textContent = autoOn && feed && feed.source_url
-      ? `已开启定时 AI 自动跟进（文档: ${feed.source_url}），将在下次巡检/同步时自动抓取并双重复检入库。`
-      : "尚未导入文档价（当前仅使用上游 /api/pricing）。可点击「导入/解析文档价」或配置 AI 中转站开启定时自动跟进。";
-    wrap.innerHTML = `<div class="empty">当前上游未配置外部文档价目源</div>`;
+      ? `已开启自动跟进网页价（网址: ${feed.source_url}），下次同步时会自动抓价并核对入库。`
+      : "还没有导入网页价目表（目前只用上游接口价）。如果这家上游把部分价格只写在网页文档里，点右边按钮即可抓取。";
+    wrap.innerHTML = `<div class="empty">这个上游目前没有配置网页价目表</div>`;
     return;
   }
   clearBtn.classList.remove("hidden");
   const metaParts = [
     `已生效 ${feed.count} 个模型`,
     feed.updated_at ? `更新于 ${fmtTime(feed.updated_at)}` : "",
-    feed.last_checked_at ? `上次巡检 ${fmtTime(feed.last_checked_at)}` : "",
-    feed.price_scale && feed.price_scale !== 1 ? `换算系数 ×${fmtNum(feed.price_scale)}` : "",
+    feed.last_checked_at ? `上次检查 ${fmtTime(feed.last_checked_at)}` : "",
+    feed.price_scale && feed.price_scale !== 1 ? `汇率换算 ×${fmtNum(feed.price_scale)}` : "",
     feed.source_url ? `来源: ${feed.source_url}` : "",
   ].filter(Boolean);
-  sub.textContent = metaParts.join(" · ") + "（同步时与 /api/pricing 交叉互验：形态冲突/≥3× 价差自动拦截，正常差异取高防倒挂）";
+  sub.textContent = metaParts.join(" · ") + "（同步时会和上游接口价互相核对：按次/按秒冲突或价差超过 3 倍自动拦下，小幅差异按高价算防亏本）";
   wrap.innerHTML = `
     <table>
       <thead>
         <tr>
-          <th>上游原始模型名</th>
+          <th>上游模型名</th>
           <th>所属分组</th>
-          <th>模态</th>
-          <th>计费方式</th>
-          <th>核准底价</th>
-          <th>原文摘录</th>
+          <th>类型</th>
+          <th>怎么收费</th>
+          <th>核准进价</th>
+          <th>网页原文</th>
           <th>操作</th>
         </tr>
       </thead>
@@ -2409,14 +2409,14 @@ function openDocAiModal() {
   let loadedModels = [];
 
   openModal(
-    "配置 AI 文档抓取中转站（AES-256-GCM 加密）",
-    "💾 加密保存 AI 配置",
+    "配置帮忙读网页价目表的 AI 助手",
+    "💾 加密保存 AI 设置",
     async () => {
       const base = urlInp.value.trim();
       const model = (modelSel.value || manualModelInp.value || "").trim();
       const key = keyInp.value.trim();
-      if (!base) throw new Error("请填写 OpenAI 兼容中转站 HTTPS 地址");
-      if (!model) throw new Error("请先点击「🔄 获取可用模型」选择一个模型（或展开手填）");
+      if (!base) throw new Error("请先填 AI 中转站网址");
+      if (!model) throw new Error("请先点「🔄 获取可用模型」选一个模型（或展开手填）");
       await api("/api/doc-ai/save", {
         method: "POST",
         body: JSON.stringify({
@@ -2427,32 +2427,32 @@ function openDocAiModal() {
         }),
       });
       keyInp.value = "";
-      return "AI 中转站配置已加密保存（API Key 仅 AES-256-GCM 密文落库，绝不写入 config.json）。";
+      return "抓价 AI 配置已加密保存！";
     },
     {
       showRemove: Boolean(curAi.key_source === "vault"),
       onRemove: async () => {
-        if (!confirm("确定清除已加密保存的 AI 中转站凭据吗？")) return;
+        if (!confirm("确定清空已保存的抓价 AI 密钥吗？")) return;
         await api("/api/doc-ai/clear", {
           method: "POST",
           body: JSON.stringify({ revision: configRevision }),
         });
         $("modalDialog").close();
-        toast("已清除加密保存的 AI 中转站凭据", "ok");
+        toast("已清空抓价 AI 密钥", "ok");
         await fetchDashboard();
       },
     }
   );
-  $("modalRemoveBtn").textContent = "清除已存凭据";
-  addModalNote("先填入中转站地址与 API Key，再点击「🔄 获取可用模型」直接下拉选择（推荐便宜快速的对话模型）；文档未变动时定时巡检 0 调用。");
+  $("modalRemoveBtn").textContent = "清空已存密钥";
+  addModalNote("填一个任意中转站网址和 Key（也可以填你自己的主站），点「🔄 获取可用模型」选一个便宜又快的模型就行。网页内容没改时完全不花一分钱。");
 
-  const urlInp = addModalField("AI 中转站地址（公网 HTTPS 域名，自动兼容末尾 /v1）", curAi.base_url || "", null, "url");
+  const urlInp = addModalField("AI 中转站网址（https:// 开头，末尾带不带 /v1 都行）", curAi.base_url || "", null, "url");
   urlInp.placeholder = "https://api.example.com";
 
   const keyPlaceholder = curAi.key_set
-    ? `当前已配置 (${curAi.key_source === "env" ? "环境变量 DOC_AI_API_KEY" : "密库 " + (curAi.key_fingerprint || "")})，留空保持不变`
-    : "输入中转站 API Key（例如 sk-...）";
-  const keyInp = addModalField("中转站 API Key（AES-256-GCM 加密存库）", "", null, "password");
+    ? `已保存 (${curAi.key_source === "env" ? "环境变量" : "已加密 " + (curAi.key_fingerprint || "")})，留空表示不改`
+    : "粘贴你的 API Key（例如 sk-...）";
+  const keyInp = addModalField("API Key（高强度加密保存，绝不外泄）", "", null, "password");
   keyInp.placeholder = keyPlaceholder;
   keyInp.required = !curAi.key_set;
 
@@ -2642,11 +2642,11 @@ function openDocFeedModal() {
   dlg.classList.add("doc-modal-wide");
 
   openModal(
-    `导入外部文档价目源 · ${curOv.internal_name} (${curOv.code})`,
-    "✅ 确认入库勾选项目",
+    `抓取/导入网页价目表 · ${curOv.internal_name} (${curOv.code})`,
+    "✅ 确认保存勾选的价格",
     async () => {
       if (!previewData || !(previewData.items || []).length) {
-        throw new Error("请先点击「🔍 开始解析并预览」查看提取结果后再入库");
+        throw new Error("请先点「🔍 开始抓价并预览」核对结果后再保存");
       }
       const checkedModels = {};
       const boxes = previewWrap.querySelectorAll("input[data-doc-pick]");
@@ -2659,7 +2659,7 @@ function openDocFeedModal() {
         }
       });
       if (!Object.keys(checkedModels).length) {
-        throw new Error("请至少勾选 1 条通过核对的模型记录");
+        throw new Error("请至少勾选 1 个核对无误的模型");
       }
       const applyBody = {
         revision: configRevision,
@@ -2679,16 +2679,16 @@ function openDocFeedModal() {
         method: "POST",
         body: JSON.stringify(applyBody),
       });
-      return `已写入 ${res.count} 个文档价模型${applyBody.auto_sync ? "（已开启定时巡检 AI 自动跟进）" : ""}，建议到总览页执行一次「立即预览 (Dry-Run)」核对差异。`;
+      return `已保存 ${res.count} 个模型的网页进价${applyBody.auto_sync ? "（已开启自动跟进网页改价）" : ""}，建议回首页点一次「试跑预览」看看效果。`;
     }
   );
   dlg.addEventListener("close", () => dlg.classList.remove("doc-modal-wide"), { once: true });
 
-  addModalNote("流程：先拉取该上游已配分组的真实在架模型清单（未录分组 Key 时暂用上游 /api/pricing 未排除分组清单），再按清单定向到文档查价；未上架模型自动忽略，同步时与 /api/pricing 交叉互验。");
+  addModalNote("工作原理：先查上游分组里真正在卖哪些模型，再照着名单去网页里查价；没上架的模型直接忽略，同步时还会和上游接口价互相核对防亏本。");
 
-  const engineSel = addModalField("解析引擎", curAi.key_set ? "ai" : "table", [
-    ["table", "⚡ 通用表格规则解析（免费·无需 Key，适合规整表格/CSV/Markdown/HTML/JSON）"],
-    ["ai", "🤖 AI 实时抓取 + 内部双重复检（填中转站与 API Key，通吃任意排版并强制原文复检）"],
+  const engineSel = addModalField("用哪种方式读网页价格", curAi.key_set ? "ai" : "table", [
+    ["table", "⚡ 免费表格直读（不花钱，适合规整的网页表格 / Excel 复制）"],
+    ["ai", "🤖 让 AI 帮读 + 双重核对（推荐！啥排版都能看懂，还会自动复查防瞎编）"],
   ]);
 
   const aiBox = document.createElement("div");
@@ -2825,7 +2825,7 @@ function openDocFeedModal() {
   $("modalFields").appendChild(textFieldWrap);
 
   const scaleInp = addModalField(
-    "价格换算系数 (price_scale，文档价 × 此系数 = 上游基准底价)",
+    "汇率换算倍数（网页原价 × 这个数 = 你的进价基准）",
     String((curFeed && curFeed.price_scale) || 1),
     null,
     "number"
@@ -2834,7 +2834,7 @@ function openDocFeedModal() {
   scaleInp.min = "0.000001";
   const scaleHint = document.createElement("div");
   scaleHint.className = "hint";
-  scaleHint.textContent = "文档币种与主站一致填 1；如文档为人民币且主站按美元计价可填 0.1389（即 1÷7.2）。";
+  scaleHint.textContent = "网页和主站货币单位一样就填 1；比如网页标人民币而你主站按美元算，就填 0.1389（1 ÷ 7.2）。";
   scaleInp.parentElement.appendChild(scaleHint);
 
   const parseRow = document.createElement("div");
@@ -2842,14 +2842,14 @@ function openDocFeedModal() {
   const parseBtn = document.createElement("button");
   parseBtn.type = "button";
   parseBtn.className = "btn btn-primary btn-sm";
-  parseBtn.textContent = "🔍 开始解析并预览";
+  parseBtn.textContent = "🔍 开始抓价并预览";
   const mergeLbl = document.createElement("label");
   mergeLbl.className = "check-row";
   const mergeChk = document.createElement("input");
   mergeChk.type = "checkbox";
   mergeChk.checked = true;
   const mergeSpan = document.createElement("span");
-  mergeSpan.textContent = "合并到现有文档价（不勾选则替换全部）";
+  mergeSpan.textContent = "保留之前导入的，只补充/更新（不勾选则全部替换）";
   mergeLbl.append(mergeChk, mergeSpan);
   const autoSyncLbl = document.createElement("label");
   autoSyncLbl.className = "check-row";
@@ -2857,7 +2857,7 @@ function openDocFeedModal() {
   autoSyncChk.type = "checkbox";
   autoSyncChk.checked = Boolean(curFeed && curFeed.auto_sync);
   const autoSyncSpan = document.createElement("span");
-  autoSyncSpan.textContent = "入库后开启定时巡检 AI 自动跟进";
+  autoSyncSpan.textContent = "保存后自动跟进网页改价（网页没改不花钱）";
   autoSyncLbl.append(autoSyncChk, autoSyncSpan);
   parseRow.append(parseBtn, mergeLbl, autoSyncLbl);
   $("modalFields").appendChild(parseRow);
@@ -3016,7 +3016,7 @@ async function toggleScheduler() {
       method: "POST",
       body: JSON.stringify({ paused: !curPaused }),
     });
-    toast(res.scheduler_paused ? "已暂停定时巡检（已持久化）" : "已恢复定时巡检（已持久化）", "ok");
+    toast(res.scheduler_paused ? "已暂停自动定时同步" : "已开启自动定时同步", "ok");
     await fetchDashboard();
   } catch (err) {
     toast(err.message, "err");
@@ -3025,13 +3025,13 @@ async function toggleScheduler() {
 
 async function toggleMenuSwitch() {
   const cur = Boolean(dashboardData && dashboardData.overview && dashboardData.overview.menu);
-  if (!confirm(`确定${cur ? "关闭" : "开启"}全局前台分组菜单联动（UserUsableGroups）吗？`)) return;
+  if (!confirm(`确定${cur ? "关闭" : "开启"}自动同步主站前台分组下拉菜单吗？`)) return;
   try {
     await api("/menu", {
       method: "POST",
       body: JSON.stringify({ revision: configRevision, value: !cur }),
     });
-    toast("前台分组联动开关已更新", "ok");
+    toast("前台分组菜单开关已更新", "ok");
     await refreshAll(true);
   } catch (err) {
     toast(err.message, "err");
@@ -3044,8 +3044,8 @@ async function toggleAutoStop() {
   if (!u || !up) return;
   const nextVal = !u.auto_disable_on_severe_loss;
   const msg = nextVal
-    ? "我已核对最近一次对账的实际成本与实收口径，确认开启自动止损（确认倒挂亏本时自动下架模型/停用渠道）。"
-    : "关闭自动止损后仅告警，不会自动解除现有隔离。确定关闭？";
+    ? "我已核对过最近一次真实查账结果，确认开启「亏本自动停售」（一旦确认倒挂亏本，系统会自动下架对应模型或停用渠道）。"
+    : "关闭后如果发现亏本只会发提醒，不会自动下架，也不会自动恢复之前已停售的模型。确定关闭吗？";
   if (!confirm(msg)) return;
   try {
     await api("/stop", {
