@@ -1308,6 +1308,7 @@ def list_doc_ai_models(path, keyfile, data, fetcher=None):
                 cfg,
                 override_base_url=raw_url,
                 override_api_key=raw_key,
+                require_model=False,
             )
         except ValueError as exc:
             raise Notice(str(exc)) from None

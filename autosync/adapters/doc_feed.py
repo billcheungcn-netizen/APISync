@@ -1737,7 +1737,7 @@ def get_doc_ai_status(db, vault, cfg: dict[str, Any]) -> dict[str, Any]:
 
     saved_url = (get_setting(db, "doc_ai_base_url") or "").strip()
     base_url = saved_url or str((cfg.get("local_site") or {}).get("base_url") or "").strip()
-    model = (get_setting(db, "doc_ai_model") or "").strip() or DOC_AI_DEFAULT_MODEL
+    model = (get_setting(db, "doc_ai_model") or "").strip()
     key_source = "none"
     fingerprint = ""
     key_mismatch = False
@@ -1772,6 +1772,7 @@ def resolve_doc_ai_credentials(
     override_base_url: str = "",
     override_model: str = "",
     override_api_key: str = "",
+    require_model: bool = True,
 ) -> tuple[str, str, str]:
     from ..storage.repo import get_setting
 
@@ -1784,8 +1785,9 @@ def resolve_doc_ai_credentials(
     model = (
         str(override_model or "").strip()
         or (get_setting(db, "doc_ai_model") or "").strip()
-        or DOC_AI_DEFAULT_MODEL
     )
+    if require_model and not model:
+        raise ValueError("尚未选择抓价 AI 模型，请先点击「获取模型」选择一个可用模型")
     api_key = str(override_api_key or "").strip()
     if not api_key:
         val, _ = vault.get_named(DOC_AI_SECRET_KEY, _doc_ai_aad(clean_base))

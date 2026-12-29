@@ -2444,7 +2444,7 @@ function openDocAiModal() {
     }
   );
   $("modalRemoveBtn").textContent = "清空已存密钥";
-  addModalNote("填一个任意中转站网址和 Key（也可以填你自己的主站），点「🔄 获取可用模型」选一个便宜又快的模型就行。网页内容没改时完全不花一分钱。");
+  addModalNote("填一个任意中转站网址和 Key（也可以填你自己的主站），再点「🔄 获取模型」选一个便宜又快的模型就行。网页内容没改时完全不花一分钱。");
 
   const urlInp = addModalField("AI 中转站网址（https:// 开头，末尾带不带 /v1 都行）", curAi.base_url || "", null, "url");
   urlInp.placeholder = "https://api.example.com";
@@ -2466,26 +2466,26 @@ function openDocAiModal() {
   const fetchModelsBtn = document.createElement("button");
   fetchModelsBtn.type = "button";
   fetchModelsBtn.className = "btn btn-primary btn-xs";
-  fetchModelsBtn.textContent = "🔄 获取可用模型";
+  fetchModelsBtn.textContent = "🔄 获取模型";
   modelHead.append(modelLbl, fetchModelsBtn);
 
   const filterInp = document.createElement("input");
   filterInp.type = "search";
-  filterInp.placeholder = "筛选模型名（如 flash / mini / deepseek）...";
+  filterInp.placeholder = "搜索模型名（如 flash / mini / deepseek）...";
   filterInp.className = "hidden mb-8";
 
   const modelSel = document.createElement("select");
-  const initModel = curAi.model || "";
+  const initModel = (curAi.key_set && curAi.model) ? curAi.model : "";
   if (initModel) {
     const opt = document.createElement("option");
     opt.value = initModel;
-    opt.textContent = `${initModel}（当前已配置，点击上方按钮可重新拉取）`;
+    opt.textContent = `${initModel}（当前已保存，点上方「获取模型」可重新拉取）`;
     opt.selected = true;
     modelSel.appendChild(opt);
   } else {
     const opt = document.createElement("option");
     opt.value = "";
-    opt.textContent = "请先填好中转站地址和 Key，再点右上角「获取可用模型」";
+    opt.textContent = "请先填好中转站网址和 Key，再点右上角「获取模型」";
     modelSel.appendChild(opt);
   }
 
@@ -2493,11 +2493,11 @@ function openDocAiModal() {
   manualDetails.className = "mt-6";
   const manualSum = document.createElement("summary");
   manualSum.className = "hint";
-  manualSum.textContent = "中转站未开放 /v1/models？点此手动填写模型名";
+  manualSum.textContent = "拉不到模型列表？点这里手动填模型名";
   const manualModelInp = document.createElement("input");
   manualModelInp.type = "text";
   manualModelInp.className = "mt-6";
-  manualModelInp.placeholder = "手动输入模型名（留空则使用上方下拉选中项）";
+  manualModelInp.placeholder = "手动输入模型名（留空则用上面下拉选中的）";
   manualModelInp.addEventListener("input", () => {
     const v = manualModelInp.value.trim();
     if (v) {
@@ -2515,7 +2515,7 @@ function openDocAiModal() {
 
   const modelHint = document.createElement("div");
   modelHint.className = "hint mt-6";
-  modelHint.textContent = "拉取到的模型列表仅来自当前中转站该 Key 的 /v1/models 实时权限。";
+  modelHint.textContent = "提示：点右上角「获取模型」会自动拉取这个 Key 能用的模型列表。";
 
   modelWrap.append(modelHead, filterInp, modelSel, modelHint, manualDetails);
   $("modalFields").appendChild(modelWrap);
@@ -2528,7 +2528,7 @@ function openDocAiModal() {
     if (!filtered.length) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = "无匹配模型，请清空筛选词";
+      opt.textContent = "没搜到匹配的模型，清空搜索词试试";
       modelSel.appendChild(opt);
       return;
     }
@@ -2551,15 +2551,15 @@ function openDocAiModal() {
     const base = urlInp.value.trim();
     const key = keyInp.value.trim();
     if (!base) {
-      $("modalError").textContent = "请先填写中转站 HTTPS 地址";
+      $("modalError").textContent = "请先填好中转站网址";
       return;
     }
     if (!key && !curAi.key_set) {
-      $("modalError").textContent = "请先填写中转站 API Key";
+      $("modalError").textContent = "请先填好 API Key";
       return;
     }
     fetchModelsBtn.disabled = true;
-    fetchModelsBtn.textContent = "拉取中...";
+    fetchModelsBtn.textContent = "获取中...";
     try {
       const res = await api("/api/doc-ai/models", {
         method: "POST",
@@ -2571,13 +2571,13 @@ function openDocAiModal() {
       filterInp.value = "";
       const best = pickDefaultAiModel(loadedModels, initModel);
       renderModelOptions(loadedModels, best);
-      modelHint.textContent = `已从 ${res.base_url} 获取 ${loadedModels.length} 个可用模型，已默认选中 ${modelSel.value}`;
+      modelHint.textContent = `已从 ${res.base_url} 拉取到 ${loadedModels.length} 个可用模型，已为你选中 ${modelSel.value}`;
       toast(`获取成功：共 ${loadedModels.length} 个可用模型`, "ok");
     } catch (err) {
       $("modalError").textContent = err.message;
     } finally {
       fetchModelsBtn.disabled = false;
-      fetchModelsBtn.textContent = "🔄 获取可用模型";
+      fetchModelsBtn.textContent = "🔄 获取模型";
     }
   });
 }
@@ -2721,16 +2721,16 @@ function openDocFeedModal() {
   const aiModelRow = document.createElement("div");
   aiModelRow.className = "doc-model-picker-row";
   const aiModelSel = document.createElement("select");
-  const initInlineModel = curAi.model || "gpt-4o-mini";
+  const initInlineModel = (curAi.key_set && curAi.model) ? curAi.model : "";
   const initInlineOpt = document.createElement("option");
   initInlineOpt.value = initInlineModel;
-  initInlineOpt.textContent = initInlineModel;
+  initInlineOpt.textContent = initInlineModel || "请点右侧「获取模型」";
   initInlineOpt.selected = true;
   aiModelSel.appendChild(initInlineOpt);
   const aiFetchBtn = document.createElement("button");
   aiFetchBtn.type = "button";
   aiFetchBtn.className = "btn btn-ghost btn-xs flex-shrink-0";
-  aiFetchBtn.textContent = "🔄 获取";
+  aiFetchBtn.textContent = "🔄 获取模型";
   aiFetchBtn.addEventListener("click", async () => {
     $("modalError").textContent = "";
     const base = aiUrlF.inp.value.trim();
@@ -2766,7 +2766,7 @@ function openDocFeedModal() {
       $("modalError").textContent = err.message;
     } finally {
       aiFetchBtn.disabled = false;
-      aiFetchBtn.textContent = "🔄 获取";
+      aiFetchBtn.textContent = "🔄 获取模型";
     }
   });
   aiModelRow.append(aiModelSel, aiFetchBtn);
